@@ -17,6 +17,7 @@ import {
 import { computeCountryMilitary } from '../../shared/advisor';
 import { CountryId, DifficultyLevel, GameRoomState, GameSettings } from '../../shared/types';
 import { sound } from '../utils/sound';
+import { BrandCrest } from './BrandCrest';
 import { CountryFlag } from './CountryFlag';
 
 interface LobbyScreenProps {
@@ -94,29 +95,35 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
 
         {/* Top Lobby Bar */}
         <div className="glass-panel rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2.5 flex-wrap">
-              {!isSingle && (
-                <span className="px-3 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 font-mono font-bold text-emerald-300 text-sm tracking-widest">
-                  کد لابی: {room.roomCode}
+          <div className="flex items-start gap-3">
+            <BrandCrest size={42} />
+            <div className="space-y-1">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <span className="px-2.5 py-0.5 rounded-lg bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 text-xs font-black">
+                  مدار قدرت ۷.۰
                 </span>
-              )}
-              <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 text-xs font-bold">
-                {isSingle ? '👤 کمپین تک‌نفره' : '👥 مولتی‌پلیر آنلاین'} • سختی:{' '}
-                {room.settings.difficulty === 'EXTREME'
-                  ? 'فوق‌سنگین'
-                  : room.settings.difficulty === 'HARD'
-                  ? 'چالشی'
-                  : 'متعادل'}{' '}
-                • {room.settings.maxRounds} دور
-              </span>
-              <h1 className="text-xl sm:text-2xl font-black text-white">{room.roomName}</h1>
+                {!isSingle && (
+                  <span className="px-3 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 font-mono font-bold text-emerald-300 text-sm tracking-widest">
+                    کد لابی: {room.roomCode}
+                  </span>
+                )}
+                <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 text-xs font-bold">
+                  {isSingle ? '👤 کمپین تک‌نفره' : '👥 مولتی‌پلیر آنلاین'} • سختی:{' '}
+                  {room.settings.difficulty === 'EXTREME'
+                    ? 'فوق‌سنگین'
+                    : room.settings.difficulty === 'HARD'
+                    ? 'چالشی'
+                    : 'متعادل'}{' '}
+                  • {room.settings.maxRounds} دور
+                </span>
+                <h1 className="text-xl sm:text-2xl font-black text-white">{room.roomName}</h1>
+              </div>
+              <p className="text-xs sm:text-sm text-slate-400">
+                {isSingle
+                  ? 'کشور خود را انتخاب کنید و وارد اتاق فرماندهی شوید؛ ۱۹ قدرت دیگر و ۱۵۵ کشور مستقل جهان به صورت زنده رقابت می‌کنند!'
+                  : 'لینک یا کد ۵ حرفی را برای دوستان ارسال کنید؛ پس از انتخاب کشورها، میزبان دکمه شروع بازی را می‌زند.'}
+              </p>
             </div>
-            <p className="text-xs sm:text-sm text-slate-400">
-              {isSingle
-                ? 'کشور خود را انتخاب کنید و وارد اتاق فرماندهی شوید؛ ۱۹ قدرت دیگر و ۱۵۵ کشور مستقل جهان به صورت زنده رقابت می‌کنند!'
-                : 'لینک یا کد ۵ حرفی را برای دوستان ارسال کنید؛ پس از انتخاب کشورها، میزبان دکمه شروع بازی را می‌زند.'}
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

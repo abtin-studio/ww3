@@ -18,6 +18,7 @@ import {
   getMaxUpgradesPerRound,
   getTotalConstellationSatellites,
   getUpgradeNextCost,
+  recomputeGlobalOilEquilibrium,
 } from '../shared/advisor.js';
 import {
   ALL_COUNTRY_IDS,
@@ -39,6 +40,7 @@ import {
   ChokepointId,
   ChokepointStatus,
   CinematicReplayEvent,
+  CoalitionDoctrine,
   CountryId,
   CountryState,
   CovertOpType,
@@ -47,7 +49,9 @@ import {
   DiplomaticActionKind,
   DynamicMission,
   DynamicMissionKind,
+  EconomicPolicy,
   EmergencyActionKind,
+  FalseFlagScenario,
   GameOrder,
   GameRoomState,
   GameSettings,
@@ -55,6 +59,7 @@ import {
   IntelReport,
   MapVisualEvent,
   MilitaryOpType,
+  MinorGovernanceAction,
   MinorNationOpType,
   NewsItem,
   RankingEntry,
@@ -62,6 +67,7 @@ import {
   ResolutionKind,
   RevealedSnapshot,
   RoundSummaryForCountry,
+  SmartEconomicActionKind,
   SpaceConstellationId,
   StrategicRequest,
   StrategicRequestKind,
@@ -74,6 +80,8 @@ import {
 import {
   adjustRelation,
   castAIVotesOnResolution,
+  isVetoableResolution,
+  proposeNewRoundAIResolutions,
   runLivingWorldAITurn,
   seedInitialAIStancesOnResolution,
 } from './aiNations.js';
@@ -114,8 +122,11 @@ function computeMissionCurrentValue(
   switch (kind) {
     case 'ENERGY_EXPORT_DRIVE':
       return Math.round(c.treasuryB + c.oilReserve);
-    case 'DIPLOMATIC_NETWORK':
-      return c.approval >= 74 ? c.allies.length + (c.secretAllies?.length || 0) : Math.max(0, c.allies.length - 1);
+    case 'DIPLOMATIC_NETWORK': {
+      const networkCount =
+        c.allies.length + (c.secretAllies?.length || 0) + (c.economicTreaties?.length || 0);
+      return c.approval >= 72 ? networkCount : Math.min(2, networkCount);
+    }
     case 'REGIONAL_INFLUENCE':
       return minorControlled;
     case 'SPACE_CONSTELLATION':
@@ -283,6 +294,9 @@ export function generateNextContextMission(
     }
   }
 
+  const currentVal = computeMissionCurrentValue(room, c, picked.kind);
+  const safeTarget = Math.max(currentVal + 1, picked.targetValue);
+
   return {
     id: uid('msn-dyn'),
     kind: picked.kind,
@@ -290,8 +304,8 @@ export function generateNextContextMission(
     icon: picked.icon,
     titleFa: picked.titleFa,
     descFa: picked.descFa,
-    targetValue: picked.targetValue,
-    currentValue: computeMissionCurrentValue(room, c, picked.kind),
+    targetValue: safeTarget,
+    currentValue: currentVal,
     rewardCashB: picked.rewardCashB,
     rewardScore: picked.rewardScore,
     rewardBuffFa: picked.rewardBuffFa,
@@ -312,29 +326,34 @@ export function refreshSecretMissions(room: GameRoomState): void {
       c.secretMissions.push(generateNextContextMission(room, c, existingKinds));
     }
 
-    for (let i = 0; i < c.secretMissions.length; i++) {
-      const m = c.secretMissions[i];
-      m.currentValue = computeMissionCurrentValue(room, c, m.kind);
+    // Run up to 2 passes so if a cash reward immediately completes an ENERGY_EXPORT_DRIVE, it pays out cleanly!
+    for (let pass = 0; pass < 2; pass++) {
+      let anyCompleted = false;
+      for (let i = 0; i < c.secretMissions.length; i++) {
+        const m = c.secretMissions[i];
+        m.currentValue = computeMissionCurrentValue(room, c, m.kind);
 
-      if (!m.completed && m.currentValue >= m.targetValue) {
-        m.completed = true;
-        m.completedRound = room.round;
-        c.treasuryB += m.rewardCashB;
-        c.missionBonusScore = (c.missionBonusScore || 0) + m.rewardScore;
-        c.completedMissionsCount = (c.completedMissionsCount || 0) + 1;
+        if (!m.completed && m.currentValue >= m.targetValue) {
+          anyCompleted = true;
+          m.completed = true;
+          m.completedRound = room.round;
+          c.treasuryB += m.rewardCashB;
+          c.missionBonusScore = (c.missionBonusScore || 0) + m.rewardScore;
+          c.completedMissionsCount = (c.completedMissionsCount || 0) + 1;
 
-        addIntel(
-          c,
-          room.round,
-          'SUCCESS',
-          `🎯 ماموریت تکمیل شد: ${m.titleFa}`,
-          `پاداش ماموریت (+$${m.rewardCashB}B بودجه و +${m.rewardScore} امتیاز پیروزی) به حساب کشور شما واریز شد و ماموریت جدید جایگزین گردید!`
-        );
+          addIntel(
+            c,
+            room.round,
+            'SUCCESS',
+            `🎯 ماموریت تکمیل شد: ${m.titleFa}`,
+            `پاداش ماموریت (+$${m.rewardCashB}B بودجه و +${m.rewardScore} امتیاز پیروزی) بلافاصله به حساب کشور شما واریز شد و ماموریت جدید جایگزین گردید!`
+          );
 
-        // Immediately rotate in a fresh context-aware mission!
-        const otherKinds = c.secretMissions.filter((_, idx) => idx !== i).map((x) => x.kind);
-        c.secretMissions[i] = generateNextContextMission(room, c, [...otherKinds, m.kind]);
+          const otherKinds = c.secretMissions.filter((_, idx) => idx !== i).map((x) => x.kind);
+          c.secretMissions[i] = generateNextContextMission(room, c, [...otherKinds, m.kind]);
+        }
       }
+      if (!anyCompleted) break;
     }
   }
 }
@@ -414,6 +433,9 @@ export function createNewRoomState(
     chokepoints,
     market: {
       oilPriceUsd: 82,
+      prevOilPriceUsd: 82,
+      opecSupplyModifierUsd: 0,
+      oilTrendReasonFa: 'تعادل عرضه و تقاضای جهانی انرژی',
       gasPriceIndex: 100,
       foodPriceIndex: 100,
       globalTension: 20,
@@ -429,13 +451,13 @@ export function createNewRoomState(
         agencyFa: 'رویترز جهانی / شورای امنیت سازمان ملل',
         category: 'WORLD_EVENT',
         breaking: true,
-        headlineFa: `آغاز کارزار جهانی فرماندهی کل ۶.۰ (${
+        headlineFa: `آغاز کارزار جهانی «مدار قدرت» نسخه ۷.۰ (${
           settings.difficulty === 'EXTREME'
             ? 'درجه سختی فوق‌سنگین'
             : settings.difficulty === 'HARD'
             ? 'درجه سختی چالشی'
             : 'استاندارد راهبردی'
-        })؛ ۴ منظومه فضایی، ماموریت‌های پویا و درخواست‌های هوشمند فعال شدند`,
+        })؛ اقتصاد پویا، ماهواره‌های نسل جدید و دیپلماسی پیشرفته فعال شدند`,
         bodyFa:
           'اقتصاد کلان با هزینه‌های نگهداری واقعی، ۱۰ دکترین ملی، ۴ منظومه مداری، عملیات پرچم دروغین و سینمای خبری جهان آماده نبرد راهبردی است.',
         involvedCountries: [],
@@ -503,7 +525,24 @@ export function prepareResumedRoom(
     if (c.spotSalesUsedThisRound === undefined) c.spotSalesUsedThisRound = 0;
     if (!c.requestsSentToThisRound) c.requestsSentToThisRound = [];
     if (!c.sabotageCooldowns) c.sabotageCooldowns = {};
+    if (!c.economicPolicy) c.economicPolicy = 'BALANCED';
+    if (c.policySwitchedThisRound === undefined) c.policySwitchedThisRound = false;
+    if (c.smartEconUsedThisRound === undefined) c.smartEconUsedThisRound = 0;
+    if (!c.economicTreaties) c.economicTreaties = [];
+    if (!c.researchAllies) c.researchAllies = [];
+    if (!c.unVetoPledgesTo) c.unVetoPledgesTo = {};
+    if (!c.diplomaticCommitments) c.diplomaticCommitments = {};
+    if (c.lastVetoRound === undefined) c.lastVetoRound = -5;
     c.secretMissions = [];
+  }
+  for (const m of Object.values(cloned.minorNations || {})) {
+    if (m.developmentLevel === undefined) m.developmentLevel = 0;
+  }
+  for (const r of cloned.resolutions || []) {
+    if (!r.votesAbstain) r.votesAbstain = [];
+    if (r.isSecurityCouncilVetoable === undefined) {
+      r.isSecurityCouncilVetoable = isVetoableResolution(r.kind);
+    }
   }
 
   cloned.players = [
@@ -548,6 +587,9 @@ export function resetRoomForRematch(room: GameRoomState): void {
   room.chokepoints = freshChokepoints;
   room.market = {
     oilPriceUsd: 82,
+    prevOilPriceUsd: 82,
+    opecSupplyModifierUsd: 0,
+    oilTrendReasonFa: 'تعادل عرضه و تقاضای جهانی انرژی',
     gasPriceIndex: 100,
     foodPriceIndex: 100,
     globalTension: 20,
@@ -878,7 +920,7 @@ export function instantUpgradeTrack(
   if (cur >= spec.maxLevel) {
     return { ok: false, errorFa: `${spec.nameFa} به سقف نهایی (سطح ${spec.maxLevel}) رسیده است!` };
   }
-  const cost = getUpgradeNextCost(c, track, room.settings.difficulty);
+  const cost = getUpgradeNextCost(c, track, room.settings.difficulty, room.coalitions);
   if (c.treasuryB < cost) {
     return { ok: false, errorFa: `بودجه کافی نیست! نیاز به $${cost}B دارید (موجودی: $${c.treasuryB}B).` };
   }
@@ -952,40 +994,55 @@ export function instantUpgradeConstellation(
   c.constellations[constellationId] = nextLv;
   c.orbitalSatellites = getTotalConstellationSatellites(c);
   if (constellationId === 'SBIRS_SHIELD') c.radarIntegrity = 100;
-  if (constellationId === 'SATCOM_EW') c.cyberShield = clamp(c.cyberShield + 6, 0, 99);
+  if (constellationId === 'SATCOM_EW') c.cyberShield = clamp(c.cyberShield + 8, 0, 99);
+  if (constellationId === 'RECON_OPTICAL') {
+    const candidateTargets = ALL_COUNTRY_IDS.filter(
+      (tid) => tid !== c.id && !room.countries[tid].isEliminated
+    ).sort((a, b) => {
+      const aRival = c.rivals.includes(a) || (c.relations[a] ?? 0) < -20 ? 1 : 0;
+      const bRival = c.rivals.includes(b) || (c.relations[b] ?? 0) < -20 ? 1 : 0;
+      if (aRival !== bRival) return bRival - aRival;
+      return room.countries[b].gdpB - room.countries[a].gdpB;
+    });
+    for (const tid of candidateTargets.slice(0, nextLv * 2)) {
+      c.knownIntel[tid] = captureSnapshot(room, room.countries[tid]);
+    }
+  }
 
   const hl = `🛰️ پرتاب مداری موفق: ${c.nameFa} «${spec.nameFa}» را به سطح ${nextLv}/3 ارتقا داد!`;
   addNews(room, {
     agencyFa: 'فرماندهی فضایی / رویترز فناوری',
     category: 'WORLD_EVENT',
-    breaking: nextLv >= 2,
+    breaking: c.playerId !== null && nextLv >= 2,
     headlineFa: hl,
     bodyFa: spec.perLevelBonusFa,
     involvedCountries: [c.id],
   });
 
-  pushPendingReplay(room, {
-    id: uid('rep-sat'),
-    round: room.round,
-    from: c.coordinates,
-    to: [c.coordinates[0] + 6, Math.min(72, c.coordinates[1] + 10)],
-    attackerId: c.id,
-    attackerNameFa: c.nameFa,
-    defenderId: c.id,
-    targetNameFa: spec.nameFa,
-    kind: 'SPACE_LAUNCH',
-    succeeded: true,
-    intercepted: false,
-    headlineFa: hl,
-    impactBadgeFa: `${spec.icon} استقرار منظومه سطح ${nextLv} در مدار!`,
-    categoryLabelFa: 'فرماندهی فضایی و مدار زمین',
-  });
+  if (c.playerId !== null) {
+    pushPendingReplay(room, {
+      id: uid('rep-sat'),
+      round: room.round,
+      from: c.coordinates,
+      to: [c.coordinates[0] + 4, Math.min(72, c.coordinates[1] + 12)],
+      attackerId: c.id,
+      attackerNameFa: c.nameFa,
+      defenderId: c.id,
+      targetNameFa: spec.nameFa,
+      kind: 'SPACE_LAUNCH',
+      succeeded: true,
+      intercepted: false,
+      headlineFa: hl,
+      impactBadgeFa: `${spec.icon} استقرار ماهواره سطح ${nextLv} در مدار!`,
+      categoryLabelFa: 'فرماندهی فضایی و مدار زمین',
+    });
+  }
 
   refreshSecretMissions(room);
   updateRankingsAndDefcon(room);
   return {
     ok: true,
-    messageFa: `${spec.icon} «${spec.nameFa}» با موفقیت به سطح ${nextLv}/3 در مدار زمین رسید!`,
+    messageFa: `${spec.icon} «${spec.nameFa}» به سطح ${nextLv}/3 رسید و اثر عملیاتی آن بلافاصله فعال شد!`,
   };
 }
 
@@ -1139,6 +1196,7 @@ export function instantBuildInfra(
     }
   }
 
+  refreshSecretMissions(room);
   updateRankingsAndDefcon(room);
   const sciBonusMsg =
     infraType === 'SCIENCE_ACADEMY' && (c.infrastructure.SCIENCE_ACADEMY === 5 || c.infrastructure.SCIENCE_ACADEMY === 11)
@@ -1169,6 +1227,7 @@ export function instantEmergencyAction(
   if (kind === 'REPAIR_GRID') {
     c.powerGrid = clamp(c.powerGrid + 24, 0, 100);
     c.devastation = clamp(c.devastation - 14, 0, 100);
+    refreshSecretMissions(room);
     updateRankingsAndDefcon(room);
     return { ok: true, messageFa: `⚡ شبکه برق سراسری +۲۴٪ ترمیم شد و ویرانی کاهش یافت!` };
   }
@@ -1176,6 +1235,7 @@ export function instantEmergencyAction(
     c.radarIntegrity = clamp(c.radarIntegrity + 45, 0, 100);
     c.cyberShield = clamp(c.cyberShield + 12, 0, 99);
     c.securityAlertBonus = clamp(c.securityAlertBonus + 10, 0, 28);
+    refreshSecretMissions(room);
     updateRankingsAndDefcon(room);
     return { ok: true, messageFa: `📡 رادارها، سپر سایبری و تور ضدجاسوسی کشور بازسازی و تقویت شدند!` };
   }
@@ -1185,11 +1245,95 @@ export function instantEmergencyAction(
   c.foodReserve += 15;
   c.waterReserve = (c.waterReserve || 0) + 15;
   c.regimeCrisisStreak = 0;
+  refreshSecretMissions(room);
   updateRankingsAndDefcon(room);
   return {
     ok: true,
     messageFa: `🏥 بسته امداد ملی اجرا شد (+۱۴٪ رضایت مردم، -۲۰٪ بحران ویرانی و توزیع آب و غذا)!`,
   };
+}
+
+export function setCountryEconomicPolicy(
+  room: GameRoomState,
+  countryId: CountryId,
+  policy: EconomicPolicy
+): { ok: boolean; errorFa?: string; messageFa?: string } {
+  if (room.phase !== 'PLANNING') return { ok: false, errorFa: 'تغییر سیاست اقتصادی فقط در فاز برنامه‌ریزی مجاز است.' };
+  if (room.isPaused) return { ok: false, errorFa: 'بازی متوقف شده است.' };
+  const c = room.countries[countryId];
+  if (!c || c.isEliminated) return { ok: false, errorFa: 'کشور غیرفعال است.' };
+  if (c.economicPolicy === policy) return { ok: true, messageFa: 'سیاست اقتصادی بدون تغییر ماند.' };
+  if (c.policySwitchedThisRound) {
+    return { ok: false, errorFa: 'در هر ماه حداکثر ۱ بار می‌توانید سیاست کلان اقتصادی کشور را تغییر دهید.' };
+  }
+
+  c.economicPolicy = policy;
+  c.policySwitchedThisRound = true;
+  refreshSecretMissions(room);
+  updateRankingsAndDefcon(room);
+  const labelMap: Record<EconomicPolicy, string> = {
+    BALANCED: 'اقتصاد متوازن و پایدار',
+    EXPORT_BLITZ: 'جهش صادراتی و کریدور انرژی',
+    INDUSTRIAL_SURGE: 'بسیج صنعتی و تولید داخلی',
+    AUSTERITY_SAVINGS: 'انضباط مالی و صرفه‌جویی دفاعی',
+  };
+  return { ok: true, messageFa: `📈 سیاست کلان ماه به «${labelMap[policy]}» تغییر یافت!` };
+}
+
+export function executeSmartEconomicAction(
+  room: GameRoomState,
+  countryId: CountryId,
+  kind: SmartEconomicActionKind
+): { ok: boolean; errorFa?: string; messageFa?: string } {
+  if (room.phase !== 'PLANNING') return { ok: false, errorFa: 'این عملیات فقط در فاز برنامه‌ریزی مجاز است.' };
+  if (room.isPaused) return { ok: false, errorFa: 'بازی متوقف شده است.' };
+  const c = room.countries[countryId];
+  if (!c || c.isEliminated) return { ok: false, errorFa: 'کشور غیرفعال است.' };
+  if ((c.smartEconUsedThisRound || 0) >= 1) {
+    return { ok: false, errorFa: 'سقف عملیات ویژه اقتصادی این ماه (۱/۱) تکمیل شده است.' };
+  }
+
+  if (kind === 'TRADE_CORRIDOR') {
+    const protectorates = Object.values(room.minorNations).filter((m) => m.alignedWith === c.id).length;
+    const partners = c.allies.length + (c.economicTreaties?.length || 0) + protectorates;
+    if (partners < 2 || c.powerGrid < 75) {
+      return { ok: false, errorFa: 'راه‌اندازی کریدور تجاری نیازمند حداقل ۲ شریک/متحد/پیمان تجاری و برق بالای ۷۵٪ است.' };
+    }
+    if (c.treasuryB < 12) return { ok: false, errorFa: 'نیازمند $12B سرمایه اولیه لجستیک است.' };
+    const revenue = Math.min(64, 18 + partners * 8);
+    c.treasuryB += revenue - 12;
+    c.smartEconUsedThisRound = (c.smartEconUsedThisRound || 0) + 1;
+    refreshSecretMissions(room);
+    updateRankingsAndDefcon(room);
+    return { ok: true, messageFa: `🌐 کریدور تجاری فعال شد! سود خالص +$${revenue - 12}B (درآمد ناخالص $${revenue}B) به خزانه واریز گردید.` };
+  }
+
+  if (kind === 'SPECIAL_ENERGY_CARGO') {
+    if (c.oilReserve < 65) return { ok: false, errorFa: 'نیازمند حداقل ۶۵ واحد ذخیره نفت برای محموله ویژه صادراتی هستید.' };
+    if (room.market.oilPriceUsd < 88) {
+      return { ok: false, errorFa: `فروش ویژه سوپرنفتکش زمانی سودآور است که نفت جهانی بالای $88 باشد (فعلی: $${room.market.oilPriceUsd}).` };
+    }
+    c.oilReserve -= 65;
+    const blockMult = c.maritimeBlockaded ? 0.55 : 1.25;
+    const profit = Math.round(28 * (room.market.oilPriceUsd / 82) * blockMult);
+    c.treasuryB += profit;
+    c.smartEconUsedThisRound = (c.smartEconUsedThisRound || 0) + 1;
+    refreshSecretMissions(room);
+    updateRankingsAndDefcon(room);
+    return { ok: true, messageFa: `🛢️ سوپرنفتکش ویژه در اوج قیمت بازار تحویل داده شد! +$${profit}B سود خالص به خزانه واریز گردید.` };
+  }
+
+  // TECH_LICENSING
+  if (c.techLevel < 7 && (c.orbitalSatellites || 0) < 2) {
+    return { ok: false, errorFa: 'صادرات لیسانس فناوری نیازمند سطح فناوری ۷ یا حداقل ۲ ماهواره فعال است.' };
+  }
+  const techCash = 16 + c.techLevel * 2 + (c.orbitalSatellites || 0) * 3;
+  c.treasuryB += techCash;
+  c.gdpB += 5;
+  c.smartEconUsedThisRound = (c.smartEconUsedThisRound || 0) + 1;
+  refreshSecretMissions(room);
+  updateRankingsAndDefcon(room);
+  return { ok: true, messageFa: `🔬 حق امتیاز فناوری و داده مداری صادر شد! +$${techCash}B درآمد ارزی و +$5B رشد GDP.` };
 }
 
 export function instantProduceWeapon(
@@ -1215,13 +1359,21 @@ export function instantProduceWeapon(
     return { ok: false, errorFa: `پیش‌نیاز فناوری: ${access.lockedReasonFa}` };
   }
 
-  const totalCost = access.finalCostB * count;
+  const armsEmbargoActive = (c.diplomaticCommitments?.[`ARMS_EMBARGO:${c.id}`] || 0) >= room.round;
+  const unitCostWithEmbargo = armsEmbargoActive ? Math.round(access.finalCostB * 1.35) : access.finalCostB;
+  const totalCost = unitCostWithEmbargo * count;
   if (c.treasuryB < totalCost) {
-    return { ok: false, errorFa: `بودجه کافی نیست! نیاز به $${totalCost}B دارید.` };
+    return {
+      ok: false,
+      errorFa: armsEmbargoActive
+        ? `بودجه کافی نیست! (تحریم تسلیحاتی شورای امنیت +۳۵٪ هزینه: $${totalCost}B نیاز دارید)`
+        : `بودجه کافی نیست! نیاز به $${totalCost}B دارید.`,
+    };
   }
 
   c.treasuryB -= totalCost;
   c.weapons[weaponId] = (c.weapons[weaponId] || 0) + count;
+  refreshSecretMissions(room);
   updateRankingsAndDefcon(room);
   return {
     ok: true,
@@ -1251,6 +1403,7 @@ export function instantSellWeapon(
   if (c.weapons[weaponId] <= 0) delete c.weapons[weaponId];
   c.treasuryB += refund;
 
+  refreshSecretMissions(room);
   updateRankingsAndDefcon(room);
   return {
     ok: true,
@@ -1293,6 +1446,7 @@ export function instantSpotTrade(
     else if (resource === 'WATER') c.waterReserve = (c.waterReserve || 0) + qty;
     else c.uraniumReserve += qty;
 
+    refreshSecretMissions(room);
     updateRankingsAndDefcon(room);
     return { ok: true, messageFa: `🛒 +${qty} واحد از بورس جهانی خریداری شد (-$${cost}B)` };
   } else {
@@ -1350,39 +1504,60 @@ export function instantSetChokepoint(
   if (room.isPaused) return { ok: false, errorFa: 'بازی متوقف شده است.' };
   const cp = Object.values(room.chokepoints).find((x) => x.controller === countryId);
   if (!cp) return { ok: false, errorFa: 'کشور شما کنترل تنگه استراتژیک ندارد.' };
+  if (cp.lockedUntilRound && room.round <= cp.lockedUntilRound) {
+    const partner = cp.agreedWith ? room.countries[cp.agreedWith]?.nameFa : null;
+    return {
+      ok: false,
+      errorFa: `بر اساس توافق دیپلماتیک${partner ? ` با ${partner}` : ''}، تغییر وضعیت «${cp.nameFa}» تا پایان ماه ${cp.lockedUntilRound} قفل است.`,
+    };
+  }
   if (cp.status === status) return { ok: true, messageFa: 'وضعیت تنگه بدون تغییر ماند.' };
 
+  const prevStatus = cp.status;
   cp.status = status;
   const actor = room.countries[countryId];
+  if (status === 'BLOCKADED' && prevStatus !== 'BLOCKADED' && !cp.changedThisRound) {
+    room.market.foodPriceIndex = clamp(room.market.foodPriceIndex + 6, 75, 230);
+    room.market.globalTension = clamp(room.market.globalTension + 10, 0, 100);
+  } else if (status === 'OPEN' && prevStatus === 'BLOCKADED' && !cp.changedThisRound) {
+    room.market.globalTension = clamp(room.market.globalTension - 5, 10, 100);
+  }
+  cp.changedThisRound = true;
+
+  const nextOil = recomputeGlobalOilEquilibrium(room, {
+    immediateReaction: true,
+    reasonFa:
+      status === 'BLOCKADED'
+        ? `انسداد ${cp.nameFa} توسط ${actor.nameFa}`
+        : status === 'RESTRICTED'
+        ? `ایست بازرسی نظامی در ${cp.nameFa}`
+        : `بازگشایی کامل ${cp.nameFa}`,
+  });
+
   if (status === 'BLOCKADED') {
-    room.market.oilPriceUsd = clamp(room.market.oilPriceUsd + Math.round(cp.oilImpactFactor * 55), 60, 245);
-    room.market.foodPriceIndex = clamp(room.market.foodPriceIndex + 8, 75, 230);
-    room.market.globalTension = clamp(room.market.globalTension + 15, 0, 100);
     addNews(room, {
       agencyFa: 'بلومبرگ فوری / رویترز انرژی',
       category: 'ECONOMY',
       breaking: true,
-      headlineFa: `شوک بزرگ انرژی! ناوگان دریایی ${actor.nameFa} «${cp.nameFa}» را مسدود کرد (نفت: $${room.market.oilPriceUsd})`,
-      bodyFa: `${cp.descriptionFa} بهای جهانی نفت و بیمه کشتیرانی بلافاصله جهش یافت.`,
+      headlineFa: `شوک بزرگ انرژی! ناوگان دریایی ${actor.nameFa} «${cp.nameFa}» را مسدود کرد (نفت: $${nextOil})`,
+      bodyFa: `${cp.descriptionFa} بهای جهانی نفت و بیمه کشتیرانی بلافاصله واکنش نشان داد.`,
       involvedCountries: [countryId],
     });
   } else if (status === 'RESTRICTED') {
-    room.market.oilPriceUsd = clamp(room.market.oilPriceUsd + 10, 60, 240);
     addNews(room, {
       agencyFa: 'رویترز دریایی',
       category: 'ECONOMY',
       breaking: false,
-      headlineFa: `برقراری ایست بازرسی نظامی توسط ${actor.nameFa} در «${cp.nameFa}»`,
+      headlineFa: `برقراری ایست بازرسی نظامی توسط ${actor.nameFa} در «${cp.nameFa}» (نفت: $${nextOil})`,
       bodyFa: 'عبور نفتکش‌ها تحت کنترل امنیتی قرار گرفت و نرخ جهانی انرژی افزایش یافت.',
       involvedCountries: [countryId],
     });
   } else {
-    room.market.oilPriceUsd = clamp(room.market.oilPriceUsd - 14, 65, 240);
     addNews(room, {
       agencyFa: 'رویترز انرژی',
       category: 'ECONOMY',
       breaking: false,
-      headlineFa: `بازگشایی کامل مسیر کشتیرانی بین‌المللی در «${cp.nameFa}» توسط ${actor.nameFa}`,
+      headlineFa: `بازگشایی کامل مسیر کشتیرانی بین‌المللی در «${cp.nameFa}» توسط ${actor.nameFa} (نفت: $${nextOil})`,
       bodyFa: 'فشار تورمی از بازار جهانی انرژی و کالا کاسته شد.',
       involvedCountries: [countryId],
     });
@@ -1401,7 +1576,7 @@ export function instantSetChokepoint(
     intercepted: status === 'OPEN',
     headlineFa:
       status === 'BLOCKADED'
-        ? `⚓ انسداد استراتژیک! ناوگان ${actor.nameFa} آبراه «${cp.nameFa}» را بست (نفت: $${room.market.oilPriceUsd})`
+        ? `⚓ انسداد استراتژیک! ناوگان ${actor.nameFa} آبراه «${cp.nameFa}» را بست (نفت: $${nextOil})`
         : status === 'RESTRICTED'
         ? `⚓ برقراری ایست بازرسی نظامی در «${cp.nameFa}» توسط ${actor.nameFa}`
         : `⚓ بازگشایی کامل کشتیرانی بین‌المللی در «${cp.nameFa}» توسط ${actor.nameFa}`,
@@ -1410,8 +1585,73 @@ export function instantSetChokepoint(
     categoryLabelFa: 'ژئوپولیتیک آبراه‌ها و انرژی',
   });
 
+  refreshSecretMissions(room);
   updateRankingsAndDefcon(room);
-  return { ok: true, messageFa: `وضعیت «${cp.nameFa}» بروزرسانی شد.` };
+  return { ok: true, messageFa: `وضعیت «${cp.nameFa}» بروزرسانی شد (نفت: $${nextOil}).` };
+}
+
+export function executeMinorGovernanceAction(
+  room: GameRoomState,
+  countryId: CountryId,
+  minorId: string,
+  action: MinorGovernanceAction
+): { ok: boolean; errorFa?: string; messageFa?: string } {
+  if (room.isPaused) return { ok: false, errorFa: 'بازی متوقف شده است.' };
+  if (room.phase !== 'PLANNING') return { ok: false, errorFa: 'فقط در فاز برنامه‌ریزی ماه مجاز است.' };
+  const actor = room.countries[countryId];
+  const minor = room.minorNations[minorId];
+  if (!actor || actor.isEliminated || !minor) return { ok: false, errorFa: 'سرزمین هدف یافت نشد.' };
+
+  const isOwner = minor.conqueredBy === actor.id;
+  const isAllyProtector = minor.alignedWith === actor.id && !minor.conqueredBy;
+  if (!isOwner && !isAllyProtector) {
+    return { ok: false, errorFa: 'این سرزمین تحت کنترل یا پیمان شما نیست.' };
+  }
+
+  if (action === 'DEVELOP_TERRITORY') {
+    const devLv = minor.developmentLevel || 0;
+    if (devLv >= 2) return { ok: false, errorFa: 'این سرزمین به حداکثر سطح توسعه اقتصادی (۲/۲) رسیده است.' };
+    if (actor.treasuryB < 24) return { ok: false, errorFa: 'توسعه سرزمین نیازمند $24B سرمایه‌گذاری است.' };
+    actor.treasuryB -= 24;
+    minor.developmentLevel = devLv + 1;
+    minor.gdpB = Math.round(minor.gdpB * 1.22);
+    minor.oilBonus = Math.round(minor.oilBonus * 1.25 + (minor.oilBonus > 0 ? 2 : 0));
+    minor.foodBonus = Math.round(minor.foodBonus * 1.2 + 2);
+    refreshSecretMissions(room);
+    updateRankingsAndDefcon(room);
+    return {
+      ok: true,
+      messageFa: `🏗️ سرمایه‌گذاری در «${minor.nameFa}» انجام شد (توسعه سطح ${minor.developmentLevel}/2 — درآمد و منابع +۳۵٪ افزایش یافت)!`,
+    };
+  }
+
+  if (action === 'FORTIFY_GARRISON') {
+    if (actor.treasuryB < 18) return { ok: false, errorFa: 'تقویت پادگان مرزی نیازمند $18B بودجه است.' };
+    actor.treasuryB -= 18;
+    minor.garrisonPower += 45;
+    minor.stability = clamp(minor.stability + 12, 0, 100);
+    refreshSecretMissions(room);
+    updateRankingsAndDefcon(room);
+    return {
+      ok: true,
+      messageFa: `🛡️ استحکامات مرزی «${minor.nameFa}» تقویت شد (قدرت دفاعی: ${minor.garrisonPower})!`,
+    };
+  }
+
+  // GRANT_AUTONOMY
+  if (!isOwner) return { ok: false, errorFa: 'فقط مناطق ضمیمه‌شده قابل تبدیل به دولت هم‌پیمان خودمختار هستند.' };
+  minor.conqueredBy = null;
+  minor.occupierId = null;
+  minor.occupationPct = 0;
+  minor.alignedWith = actor.id;
+  minor.stability = clamp(minor.stability + 18, 0, 100);
+  actor.approval = clamp(actor.approval + 4, 0, 100);
+  refreshSecretMissions(room);
+  updateRankingsAndDefcon(room);
+  return {
+    ok: true,
+    messageFa: `🕊️ به «${minor.nameFa}» خودمختاری هم‌پیمان اعطا شد (حذف جریمه بیش‌گسترش + ۴٪ رضایت مردم)!`,
+  };
 }
 
 export function instantMinorDiplomacyPact(
@@ -1450,6 +1690,7 @@ export function instantMinorDiplomacyPact(
     bodyFa: `${minor.nameFa} به جرگه شرکای راهبردی ${actor.nameFa} پیوست.`,
     involvedCountries: [actor.id],
   });
+  refreshSecretMissions(room);
   updateRankingsAndDefcon(room);
   return {
     ok: true,
@@ -1461,7 +1702,8 @@ export function executeFalseFlagSabotage(
   room: GameRoomState,
   actorId: CountryId,
   targetId: CountryId,
-  thirdId: CountryId
+  thirdId: CountryId,
+  scenario: FalseFlagScenario = 'BORDER_INCIDENT'
 ): { ok: boolean; errorFa?: string; messageFa?: string } {
   if (room.isPaused) return { ok: false, errorFa: 'بازی متوقف شده است.' };
   if (room.phase !== 'PLANNING') return { ok: false, errorFa: 'این عملیات فقط در فاز برنامه‌ریزی ماه مجاز است.' };
@@ -1472,7 +1714,7 @@ export function executeFalseFlagSabotage(
     return { ok: false, errorFa: 'کشورهای هدف نامعتبر هستند.' };
   }
 
-  const check = evaluateFalseFlagSabotageChance(actor, target, third, room.round);
+  const check = evaluateFalseFlagSabotageChance(actor, target, third, room.round, scenario);
   if (!check.canExecute) {
     return { ok: false, errorFa: check.errorFa || 'شرایط عملیات فراهم نیست.' };
   }
@@ -1492,7 +1734,7 @@ export function executeFalseFlagSabotage(
     const newRel = target.relations[third.id];
 
     let allianceBroken = false;
-    if ((wereAllies && newRel < 38) || (!wereAllies && newRel < 15)) {
+    if ((wereAllies && newRel < 44) || (!wereAllies && newRel < 20)) {
       if (wereAllies || target.secretAllies?.includes(third.id)) allianceBroken = true;
       target.allies = target.allies.filter((id) => id !== third.id);
       third.allies = third.allies.filter((id) => id !== target.id);
@@ -1500,18 +1742,39 @@ export function executeFalseFlagSabotage(
       third.secretAllies = (third.secretAllies || []).filter((id) => id !== target.id);
       target.airspaceOpenTo = target.airspaceOpenTo.filter((id) => id !== third.id);
       third.airspaceOpenTo = third.airspaceOpenTo.filter((id) => id !== target.id);
+      target.economicTreaties = (target.economicTreaties || []).filter((id) => id !== third.id);
+      third.economicTreaties = (third.economicTreaties || []).filter((id) => id !== target.id);
     }
 
-    // Trigger genuine geopolitical & military fallout when relations turn hostile!
-    if (newRel <= -25) {
+    // Tangible strategic & economic gains for the covert mastermind!
+    let extraGainFa = '';
+    if (scenario === 'CYBER_ATTRIBUTION') {
+      target.powerGrid = clamp(target.powerGrid - 16, 15, 100);
+      const syphoned = Math.min(target.treasuryB, 16);
+      target.treasuryB -= syphoned;
+      actor.treasuryB += syphoned;
+      extraGainFa = ` (+$${syphoned}B غنیمت سایبری و -۱۶٪ برق ${target.nameFa})`;
+    } else if (scenario === 'EMBASSY_ESPIONAGE') {
+      actor.knownIntel[target.id] = captureSnapshot(room, target);
+      actor.knownIntel[third.id] = captureSnapshot(room, third);
+      extraGainFa = ` (پرونده کامل اطلاعاتی ${target.nameFa} و ${third.nameFa} افشا شد)`;
+    } else {
+      target.devastation = clamp(target.devastation + 8, 0, 100);
+      third.devastation = clamp(third.devastation + 6, 0, 100);
+      room.market.globalTension = clamp(room.market.globalTension + 6, 0, 100);
+      extraGainFa = ' (درگیری مرزی و فرسایش دو طرف)';
+    }
+
+    // Genuine geopolitical & military fallout when relations turn hostile!
+    if (newRel <= -18) {
       if (!target.sanctionedBy.includes(third.id)) target.sanctionedBy.push(third.id);
       if (!third.sanctionedBy.includes(target.id)) third.sanctionedBy.push(target.id);
-      if (target.playerId === null && newRel <= -40) target.lastAttackedBy = third.id;
-      if (third.playerId === null && newRel <= -45) third.lastAttackedBy = target.id;
+      if (target.playerId === null && newRel <= -32) target.lastAttackedBy = third.id;
+      if (third.playerId === null && newRel <= -38) third.lastAttackedBy = target.id;
     }
 
     const hl = allianceBroken
-      ? `🕵️ زلزله دیپلماتیک! انفجار مشکوک و افشای اسناد امنیتی، پیمان اتحاد میان ${target.nameFa} و ${third.nameFa} را متلاشی کرد!`
+      ? `🕵️ زلزله دیپلماتیک! عملیات پرچم دروغین، پیمان اتحاد میان ${target.nameFa} و ${third.nameFa} را متلاشی کرد!`
       : `🕵️ بحران شدید امنیتی میان ${target.nameFa} و ${third.nameFa} پس از حادثه مشکوک پرچم دروغین!`;
 
     addNews(room, {
@@ -1545,8 +1808,8 @@ export function executeFalseFlagSabotage(
     return {
       ok: true,
       messageFa: `🕵️ عملیات پرچم دروغین موفق شد! رابطه ${target.nameFa} و ${third.nameFa} به ${newRel} سقوط کرد${
-        allianceBroken ? ' و اتحاد نظامی آن‌ها فروپاشید!' : '!'
-      }`,
+        allianceBroken ? ' و اتحاد آن‌ها فروپاشید' : ''
+      }${extraGainFa}!`,
     };
   }
 
@@ -1605,6 +1868,14 @@ function buildStrategicRequestSummaryFa(
       return `آتش‌بس فوری و پیمان عدم تعرض ۳ ماهه با ${from.nameFa}`;
     case 'ECONOMIC_AID':
       return `ارسال بسته کمک اضطراری مالی و انرژی از سوی ${to.nameFa} به ${from.nameFa}`;
+    case 'OIL_PRODUCTION_PACT':
+      return `توافق ۳ ماهه سهمیه تولید نفت اوپک میان ${from.nameFa} و ${to.nameFa}`;
+    case 'INTELLIGENCE_SHARING':
+      return `توافق تبادل پرونده‌های محرمانه اطلاعاتی میان ${from.nameFa} و ${to.nameFa}`;
+    case 'MILITARY_TRANSIT_RIGHTS':
+      return `گشایش کریدور و حریم هوایی/زمینی ${to.nameFa} برای عملیات نیروهای ${from.nameFa}`;
+    case 'UN_VETO_PLEDGE':
+      return `تعهد رسمی ${to.nameFa} به عدم وتوی قطعنامه‌های پیشنهادی ${from.nameFa} در شورای امنیت`;
   }
 }
 
@@ -1634,8 +1905,14 @@ export function executeAcceptedStrategicRequest(
       const cp = req.chokepointId ? room.chokepoints[req.chokepointId] : Object.values(room.chokepoints).find((x) => x.controller === toC.id);
       if (cp) {
         cp.status = 'OPEN';
-        room.market.oilPriceUsd = clamp(room.market.oilPriceUsd - 14, 65, 240);
-        effectFa = `⚓ ${toC.nameFa} آبراه «${cp.nameFa}» را به روی کشتیرانی بین‌المللی بازگشایی کرد!`;
+        cp.lockedUntilRound = room.round + 3;
+        cp.agreedWith = fromC.id;
+        cp.changedThisRound = true;
+        recomputeGlobalOilEquilibrium(room, {
+          immediateReaction: true,
+          reasonFa: `توافق دیپلماتیک بازگشایی ${cp.nameFa}`,
+        });
+        effectFa = `⚓ ${toC.nameFa} آبراه «${cp.nameFa}» را به روی کشتیرانی بین‌المللی بازگشایی کرد (تضمین ۳ ماهه تا ماه ${cp.lockedUntilRound})!`;
         pushPendingReplay(room, {
           id: uid('rep-req-cp'),
           round: room.round,
@@ -1659,9 +1936,15 @@ export function executeAcceptedStrategicRequest(
       const cp = req.chokepointId ? room.chokepoints[req.chokepointId] : Object.values(room.chokepoints).find((x) => x.controller === toC.id);
       if (cp) {
         cp.status = 'BLOCKADED';
-        room.market.oilPriceUsd = clamp(room.market.oilPriceUsd + Math.round(cp.oilImpactFactor * 52), 65, 245);
-        room.market.globalTension = clamp(room.market.globalTension + 14, 0, 100);
-        effectFa = `🚨 به درخواست راهبردی ${fromC.nameFa}، ناوگان ${toC.nameFa} آبراه «${cp.nameFa}» را مسدود کرد!`;
+        cp.lockedUntilRound = room.round + 3;
+        cp.agreedWith = fromC.id;
+        cp.changedThisRound = true;
+        room.market.globalTension = clamp(room.market.globalTension + 10, 0, 100);
+        recomputeGlobalOilEquilibrium(room, {
+          immediateReaction: true,
+          reasonFa: `انسداد هماهنگ ${cp.nameFa}`,
+        });
+        effectFa = `🚨 به درخواست راهبردی ${fromC.nameFa}، ناوگان ${toC.nameFa} آبراه «${cp.nameFa}» را به مدت ۳ ماه (تا ماه ${cp.lockedUntilRound}) مسدود کرد!`;
         pushPendingReplay(room, {
           id: uid('rep-req-cpb'),
           round: room.round,
@@ -1742,6 +2025,8 @@ export function executeAcceptedStrategicRequest(
         if (!thirdC.sanctionedBy.includes(toC.id)) thirdC.sanctionedBy.push(toC.id);
         toC.allies = toC.allies.filter((id) => id !== thirdC.id);
         thirdC.allies = thirdC.allies.filter((id) => id !== toC.id);
+        toC.diplomaticCommitments = toC.diplomaticCommitments || {};
+        toC.diplomaticCommitments[`KEEP_SANCTION:${thirdC.id}`] = room.round + 3;
         adjustRelation(toC, thirdC, -20);
         effectFa = `🚫 دولت ${toC.nameFa} رسماً تحریم‌های اقتصادی و بانکی علیه «${thirdC.nameFa}» اعمال کرد!`;
       }
@@ -1749,8 +2034,10 @@ export function executeAcceptedStrategicRequest(
 
     case 'LIFT_SANCTION_ON_ME':
       fromC.sanctionedBy = fromC.sanctionedBy.filter((id) => id !== toC.id);
+      toC.diplomaticCommitments = toC.diplomaticCommitments || {};
+      toC.diplomaticCommitments[`NO_SANCTION:${fromC.id}`] = room.round + 3;
       adjustRelation(fromC, toC, 10);
-      effectFa = `✅ دولت ${toC.nameFa} تمامی تحریم‌های اقتصادی علیه ${fromC.nameFa} را لغو کرد!`;
+      effectFa = `✅ دولت ${toC.nameFa} تمامی تحریم‌های اقتصادی علیه ${fromC.nameFa} را لغو کرد (تعهد ۳ ماهه)!`;
       break;
 
     case 'CEASEFIRE_WITH_ME':
@@ -1779,6 +2066,48 @@ export function executeAcceptedStrategicRequest(
       effectFa = `📦 بسته حمایتی ${toC.nameFa} (+$${aidCash}B ارز + ذخایر سوخت و غلات) تحویل ${fromC.nameFa} شد!`;
       break;
     }
+
+    case 'OIL_PRODUCTION_PACT': {
+      const dir = req.oilDirection === 'BOOST' ? -14 : 18;
+      room.market.opecSupplyModifierUsd = clamp((room.market.opecSupplyModifierUsd || 0) + dir, -26, 36);
+      recomputeGlobalOilEquilibrium(room, {
+        immediateReaction: true,
+        reasonFa:
+          dir > 0
+            ? `توافق کاهش تولید نفت ${fromC.nameFa} و ${toC.nameFa}`
+            : `توافق افزایش عرضه نفت ${fromC.nameFa} و ${toC.nameFa}`,
+      });
+      adjustRelation(fromC, toC, 10);
+      effectFa = `🛢️ توافق سهمیه نفت میان ${fromC.nameFa} و ${toC.nameFa} اجرایی شد (قیمت جدید نفت: $${room.market.oilPriceUsd})!`;
+      break;
+    }
+
+    case 'INTELLIGENCE_SHARING': {
+      for (const [k, snap] of Object.entries(toC.knownIntel || {})) {
+        if (snap && k !== fromC.id) fromC.knownIntel[k as CountryId] = snap;
+      }
+      for (const [k, snap] of Object.entries(fromC.knownIntel || {})) {
+        if (snap && k !== toC.id) toC.knownIntel[k as CountryId] = snap;
+      }
+      const rivalSnap = toC.rivals.find((r) => r !== fromC.id && !room.countries[r]?.isEliminated);
+      if (rivalSnap) fromC.knownIntel[rivalSnap] = captureSnapshot(room, room.countries[rivalSnap]);
+      adjustRelation(fromC, toC, 12);
+      effectFa = `🕵️ شبکه تبادل اطلاعاتی میان ${fromC.agencyCode} و ${toC.agencyCode} فعال شد!`;
+      break;
+    }
+
+    case 'MILITARY_TRANSIT_RIGHTS':
+      if (!toC.airspaceOpenTo.includes(fromC.id)) toC.airspaceOpenTo.push(fromC.id);
+      adjustRelation(fromC, toC, 8);
+      effectFa = `✈️ کریدور عبور نظامی و هوایی ${toC.nameFa} به روی نیروهای ${fromC.nameFa} گشوده شد!`;
+      break;
+
+    case 'UN_VETO_PLEDGE':
+      toC.unVetoPledgesTo = toC.unVetoPledgesTo || {};
+      toC.unVetoPledgesTo[fromC.id] = room.round + 3;
+      adjustRelation(fromC, toC, 8);
+      effectFa = `⚖️ ${toC.nameFa} رسماً تعهد داد تا پایان ماه ${room.round + 3} قطعنامه‌های پیشنهادی ${fromC.nameFa} را در شورای امنیت وتو نکند!`;
+      break;
   }
 
   if (effectFa) {
@@ -2005,7 +2334,8 @@ export function executeDiplomaticAction(
 export function createCoalition(
   room: GameRoomState,
   leaderId: CountryId,
-  nameFa: string
+  nameFa: string,
+  doctrine: CoalitionDoctrine = 'DEFENSE_NATO'
 ): { ok: boolean; errorFa?: string; messageFa?: string } {
   const leader = room.countries[leaderId];
   if (!leader || leader.isEliminated) return { ok: false, errorFa: 'کشور نامعتبر است.' };
@@ -2026,6 +2356,7 @@ export function createCoalition(
     members: [leaderId],
     invited: [],
     createdRound: room.round,
+    doctrine,
   };
   leader.coalitionId = cid;
 
@@ -2037,8 +2368,57 @@ export function createCoalition(
     bodyFa: 'سایر کشورها می‌توانند از پنل دیپلماسی به این پیمان مشترک بپیوندند.',
     involvedCountries: [leaderId],
   });
+  refreshSecretMissions(room);
   updateRankingsAndDefcon(room);
   return { ok: true, messageFa: `🛡️ ائتلاف «${cleanName}» رسماً تاسیس شد!` };
+}
+
+export function inviteToCoalition(
+  room: GameRoomState,
+  actorId: CountryId,
+  targetId: CountryId
+): { ok: boolean; errorFa?: string; messageFa?: string; coalitionName?: string } {
+  const actor = room.countries[actorId];
+  const target = room.countries[targetId];
+  if (!actor || !target || actor.isEliminated || target.isEliminated || actorId === targetId) {
+    return { ok: false, errorFa: 'کشور هدف نامعتبر است.' };
+  }
+  if (!actor.coalitionId || !room.coalitions[actor.coalitionId]) {
+    return { ok: false, errorFa: 'ابتدا باید یک ائتلاف تاسیس کنید یا عضو آن باشید.' };
+  }
+  const coal = room.coalitions[actor.coalitionId];
+  if (coal.members.includes(targetId)) {
+    return { ok: false, errorFa: `${target.nameFa} هم‌اکنون عضو این ائتلاف است.` };
+  }
+  if (target.sanctionedBy.includes(actorId) || actor.sanctionedBy.includes(targetId)) {
+    return { ok: false, errorFa: 'با کشوری که در حال تحریم متقابل هستید امکان دعوت به ائتلاف نیست.' };
+  }
+
+  // If target is AI, evaluate acceptance immediately!
+  if (target.playerId === null) {
+    const rel = target.relations[actorId] ?? 0;
+    if (rel >= 22 && !target.rivals.includes(actorId)) {
+      const joinRes = joinCoalition(room, targetId, coal.id);
+      if (joinRes.ok) {
+        return {
+          ok: true,
+          coalitionName: coal.nameFa,
+          messageFa: `🤝 ${target.nameFa} دعوت شما را پذیرفت و رسماً به ائتلاف «${coal.nameFa}» پیوست!`,
+        };
+      }
+    }
+    return {
+      ok: false,
+      errorFa: `${target.nameFa} در حال حاضر با عضویت موافقت نکرد (رابطه فعلی: ${rel}؛ حداقل +۲۲ لازم است).`,
+    };
+  }
+
+  if (!coal.invited.includes(targetId)) coal.invited.push(targetId);
+  return {
+    ok: true,
+    coalitionName: coal.nameFa,
+    messageFa: `📨 دعوت‌نامه رسمی عضویت در «${coal.nameFa}» برای ${target.nameFa} ارسال شد!`,
+  };
 }
 
 export function joinCoalition(
@@ -2090,6 +2470,7 @@ export function joinCoalition(
     bodyFa: 'همکاری دفاعی، اطلاعاتی و تولید تسلیحات تحت لیسانس میان اعضا برقرار شد.',
     involvedCountries: [countryId, coal.leader],
   });
+  refreshSecretMissions(room);
   updateRankingsAndDefcon(room);
   return { ok: true, messageFa: `🤝 کشور شما رسماً عضو «${coal.nameFa}» شد!` };
 }
@@ -2163,6 +2544,12 @@ export function createResolutionSpec(
         committeeFa: 'شورای حکام آژانس انرژی اتمی (IAEA)',
         titleFa: `قطعنامه بازرسی ویژه از تاسیسات هسته‌ای ${target.nameFa}`,
         effectSummaryFa: 'توقف ۱۵٪ پیشرفت غنی‌سازی هدف یا تحریم بین‌المللی در صورت عدم تمکین (قابل وتو).',
+      };
+    case 'ARMS_EMBARGO':
+      return {
+        committeeFa: 'شورای امنیت سازمان ملل',
+        titleFa: `قطعنامه تحریم تسلیحاتی بین‌المللی علیه ${target.nameFa}`,
+        effectSummaryFa: 'اعمال محدودیت شدید واردات و +۳۵٪ هزینه ساخت سلاح برای کشور هدف (قابل وتو).',
       };
   }
 }
@@ -2308,7 +2695,7 @@ export function queuePlayerOrder(
       return { ok: false, errorFa: 'خاک کشور شما در اشغال نیست (تمامیت ارضی ۱۰۰٪ است).' };
     }
 
-    const details = evaluateMilitaryOpDetails(actor, target, draft.militaryType, room.round, room.minorNations);
+    const details = evaluateMilitaryOpDetails(actor, target, draft.militaryType, room.round, room.minorNations, room.countries);
     if (!details.canExecute) {
       return { ok: false, errorFa: details.requirementErrorFa || 'پیش‌نیاز تسلیحاتی یا سوخت فراهم نیست.' };
     }
@@ -2539,6 +2926,57 @@ export function executeAcceptedTrade(room: GameRoomState, offer: TradeOffer): { 
       bodyFa: 'وضعیت جنگی و تحریم‌های دوجانبه میان دو کشور رسماً پایان یافت و پیمان عدم تعرض ۳ ماهه برقرار شد.',
       involvedCountries: [fromC.id, toC.id],
     });
+    refreshSecretMissions(room);
+    return { ok: true };
+  }
+
+  // 1.2 ECONOMIC FREE TRADE TREATY
+  if (offer.offerType === 'ECONOMIC_FREE_TRADE') {
+    if (offer.priceB > 0) {
+      if (fromC.treasuryB < offer.priceB) return { ok: false, errorFa: 'بودجه کافی نیست.' };
+      fromC.treasuryB -= offer.priceB;
+      toC.treasuryB += offer.priceB;
+    }
+    if (!fromC.economicTreaties) fromC.economicTreaties = [];
+    if (!toC.economicTreaties) toC.economicTreaties = [];
+    if (!fromC.economicTreaties.includes(toC.id)) fromC.economicTreaties.push(toC.id);
+    if (!toC.economicTreaties.includes(fromC.id)) toC.economicTreaties.push(fromC.id);
+    fromC.sanctionedBy = fromC.sanctionedBy.filter((id) => id !== toC.id);
+    toC.sanctionedBy = toC.sanctionedBy.filter((id) => id !== fromC.id);
+    adjustRelation(fromC, toC, 16);
+    addNews(room, {
+      agencyFa: 'بلومبرگ تجارت جهانی',
+      category: 'ECONOMY',
+      breaking: false,
+      headlineFa: `💼 توافق‌نامه تجارت آزاد گمرکی میان ${fromC.nameFa} و ${toC.nameFa} امضا شد!`,
+      bodyFa: 'تعرفه‌های تجاری میان دو کشور لغو و درآمد ماهانه دوجانبه (+$۱۲B به بالا) برقرار گردید.',
+      involvedCountries: [fromC.id, toC.id],
+    });
+    refreshSecretMissions(room);
+    return { ok: true };
+  }
+
+  // 1.3 JOINT RESEARCH & SPACE PACT
+  if (offer.offerType === 'RESEARCH_PACT') {
+    if (offer.priceB > 0) {
+      if (fromC.treasuryB < offer.priceB) return { ok: false, errorFa: 'بودجه کافی نیست.' };
+      fromC.treasuryB -= offer.priceB;
+      toC.treasuryB += offer.priceB;
+    }
+    if (!fromC.researchAllies) fromC.researchAllies = [];
+    if (!toC.researchAllies) toC.researchAllies = [];
+    if (!fromC.researchAllies.includes(toC.id)) fromC.researchAllies.push(toC.id);
+    if (!toC.researchAllies.includes(fromC.id)) toC.researchAllies.push(fromC.id);
+    adjustRelation(fromC, toC, 14);
+    addNews(room, {
+      agencyFa: 'رویترز فناوری',
+      category: 'DIPLOMACY',
+      breaking: false,
+      headlineFa: `🔬 پیمان تحقیق و توسعه مشترک فناوری میان ${fromC.nameFa} و ${toC.nameFa}`,
+      bodyFa: 'دو کشور تبادل علمی و کاهش ۱۰٪ هزینه پروژه‌های فناوری و فضایی را آغاز کردند.',
+      involvedCountries: [fromC.id, toC.id],
+    });
+    refreshSecretMissions(room);
     return { ok: true };
   }
 
@@ -2596,6 +3034,7 @@ export function executeAcceptedTrade(room: GameRoomState, offer: TradeOffer): { 
       bodyFa: 'دو کشور همکاری نظامی، تبادل اطلاعات و تولید تحت لیسانس تسلیحات را آغاز کردند.',
       involvedCountries: [fromC.id, toC.id],
     });
+    refreshSecretMissions(room);
     return { ok: true };
   }
 
@@ -2609,6 +3048,7 @@ export function executeAcceptedTrade(room: GameRoomState, offer: TradeOffer): { 
     fromC.sanctionedBy = fromC.sanctionedBy.filter((id) => id !== toC.id);
     toC.sanctionedBy = toC.sanctionedBy.filter((id) => id !== fromC.id);
     adjustRelation(fromC, toC, 12);
+    refreshSecretMissions(room);
     return { ok: true };
   }
 
@@ -2649,6 +3089,7 @@ export function executeAcceptedTrade(room: GameRoomState, offer: TradeOffer): { 
       bodyFa: `ارزش قرارداد دفاعی: $${offer.priceB}B.`,
       involvedCountries: [seller.id, buyer.id],
     });
+    refreshSecretMissions(room);
     return { ok: true };
   }
 
@@ -2689,6 +3130,7 @@ export function executeAcceptedTrade(room: GameRoomState, offer: TradeOffer): { 
   buyer.treasuryB -= offer.priceB;
   seller.treasuryB += offer.priceB;
   adjustRelation(buyer, seller, 4);
+  refreshSecretMissions(room);
   return { ok: true };
 }
 
@@ -2775,8 +3217,8 @@ export function prepareEndOfPlanning(room: GameRoomState): {
     },
     onAISpaceLaunch: (ctrl, cid, nextLv) => {
       const spec = SPACE_CONSTELLATIONS_CATALOG[cid as SpaceConstellationId];
-      if (!spec) return;
-      const hl = `🛰️ مسابقه فضایی: ${ctrl.nameFa} «${spec.nameFa}» را به سطح ${nextLv} در مدار زمین رساند!`;
+      if (!spec || nextLv < 3) return;
+      const hl = `🛰️ تکمیل شبکه مداری: ${ctrl.nameFa} منظومه «${spec.nameFa}» را به حداکثر سطح ${nextLv} رساند!`;
       addNews(room, {
         agencyFa: 'رویترز فناوری فضایی',
         category: 'WORLD_EVENT',
@@ -2784,22 +3226,6 @@ export function prepareEndOfPlanning(room: GameRoomState): {
         headlineFa: hl,
         bodyFa: spec.perLevelBonusFa,
         involvedCountries: [ctrl.id],
-      });
-      pushPendingReplay(room, {
-        id: uid('rep-aisat'),
-        round: room.round,
-        from: ctrl.coordinates,
-        to: [ctrl.coordinates[0] + 6, Math.min(72, ctrl.coordinates[1] + 10)],
-        attackerId: ctrl.id,
-        attackerNameFa: ctrl.nameFa,
-        defenderId: ctrl.id,
-        targetNameFa: spec.nameFa,
-        kind: 'SPACE_LAUNCH',
-        succeeded: true,
-        intercepted: false,
-        headlineFa: hl,
-        impactBadgeFa: `${spec.icon} پرتاب منظومه سطح ${nextLv}!`,
-        categoryLabelFa: 'رقابت فضایی قدرت‌های بزرگ',
       });
     },
   });
@@ -3246,15 +3672,24 @@ export function resolveCurrentRound(room: GameRoomState): void {
   }
 
   // =========================================================================
-  // 2. RESOLVE PROGRESSIVE MINOR NATION CONQUESTS & COUPS (Items #19 & #25!)
+  // 2. RESOLVE PROGRESSIVE MINOR NATION CONQUESTS, MULTI-ATTACKER CLASHES & INSURGENCY
   // =========================================================================
-  for (const ord of allOrders) {
-    if (ord.kind !== 'MINOR_NATION_OPERATION' || !ord.targetMinorId || !ord.minorOpType) continue;
+  const minorOrders = allOrders.filter(
+    (o) => o.kind === 'MINOR_NATION_OPERATION' && o.targetMinorId && o.minorOpType
+  );
+
+  // 2A. COVERT COUP / ANTI-OCCUPATION INSURGENCY FIRST
+  for (const ord of minorOrders) {
+    if (ord.minorOpType !== 'COVERT_COUP') continue;
     const actor = room.countries[ord.actor];
-    const minor = room.minorNations[ord.targetMinorId];
+    const minor = room.minorNations[ord.targetMinorId!];
     if (!actor || actor.isEliminated || !minor) continue;
 
-    const ev = evaluateMinorOpDetails(actor, minor, ord.minorOpType, room.countries, room.minorNations);
+    if (minor.conqueredBy === actor.id || (minor.alignedWith === actor.id && !minor.conqueredBy)) {
+      continue;
+    }
+
+    const ev = evaluateMinorOpDetails(actor, minor, 'COVERT_COUP', room.countries, room.minorNations);
     const succeeded = Math.random() * 100 < ev.winPct;
 
     newVisuals.push({
@@ -3264,111 +3699,347 @@ export function resolveCurrentRound(room: GameRoomState): void {
       to: minor.coordinates,
       fromCountry: actor.id,
       toMinorId: minor.id,
-      kind: ord.minorOpType === 'CONQUER_ANNEX' ? 'INVASION' : 'CYBER',
+      kind: 'CYBER',
       labelFa: ord.summaryFa,
       intercepted: !succeeded,
     });
 
-    if (ord.minorOpType === 'CONQUER_ANNEX') {
-      room.market.globalTension = clamp(room.market.globalTension + 8, 0, 100);
-      // Protector reaction!
-      if (minor.alignedWith && minor.alignedWith !== actor.id && room.countries[minor.alignedWith]) {
-        const prot = room.countries[minor.alignedWith];
-        adjustRelation(actor, prot, -20);
-        prot.lastAttackedBy = actor.id;
+    const isOccupiedByRival = Boolean(minor.conqueredBy && minor.conqueredBy !== actor.id);
+    if (isOccupiedByRival && minor.conqueredBy) {
+      const owner = room.countries[minor.conqueredBy];
+      if (succeeded) {
+        minor.occupationPct = clamp((minor.occupationPct || 100) - 38, 30, 100);
+        if (minor.occupationPct < 100) {
+          minor.conqueredBy = null;
+          minor.occupierId = owner?.id || null;
+          minor.alignedWith = null;
+        }
+        minor.garrisonPower = Math.max(25, minor.garrisonPower - 22);
+        const detail = `مقاومت مسلحانه مورد حمایت ${actor.nameFa} کنترل کامل ${owner?.nameFa || 'اشغالگر'} بر «${minor.nameFa}» را درهم شکست (اشغال فعلی: ${minor.occupationPct}٪)!`;
+        summaries[actor.id].myOperations.push({
+          titleFa: `حمایت از مقاومت در ${minor.nameFa}`,
+          targetNameFa: minor.nameFa,
+          succeeded: true,
+          detailFa: detail,
+        });
+        if (owner && !owner.isEliminated) {
+          adjustRelation(actor, owner, -14);
+          owner.lastAttackedBy = actor.id;
+          summaries[owner.id].incomingAttacks.push({
+            attackerId: actor.id,
+            attackerLabelFa: `${actor.nameFa} (عملیات مخفی مقاومت)`,
+            titleFa: `🔥 شورش و خرابکاری در استان «${minor.nameFa}»!`,
+            repelled: false,
+            detailFa: detail,
+          });
+          addIntel(owner, resolvedRoundNum, 'CRITICAL', `🔥 شورش ضداشغال در ${minor.nameFa}`, detail, actor.id);
+        }
+        addNews(room, {
+          agencyFa: 'الجزیره میدانی',
+          category: 'ESPIONAGE',
+          breaking: true,
+          headlineFa: `🔥 خیزش مسلحانه در «${minor.nameFa}»؛ وضعیت اشغال کامل درهم شکست!`,
+          bodyFa: detail,
+          involvedCountries: owner ? [actor.id, owner.id] : [actor.id],
+        });
+      } else {
+        summaries[actor.id].myOperations.push({
+          titleFa: `شبکه‌سازی مقاومت در ${minor.nameFa}`,
+          targetNameFa: minor.nameFa,
+          succeeded: false,
+          detailFa: `ضداطلاعات ${owner?.nameFa || 'اشغالگر'} هسته مقاومت ${minor.nameFa} را متلاشی کرد.`,
+        });
+      }
+      continue;
+    }
+
+    if (succeeded) {
+      const prevAlly = minor.alignedWith && minor.alignedWith !== actor.id ? room.countries[minor.alignedWith] : null;
+      if (prevAlly && !prevAlly.isEliminated) adjustRelation(actor, prevAlly, -15);
+      minor.conqueredBy = null;
+      minor.occupierId = null;
+      minor.occupationPct = 0;
+      minor.alignedWith = actor.id;
+      summaries[actor.id].myOperations.push({
+        titleFa: `کودتا و هم‌سوسازی دولت ${minor.nameFa}`,
+        targetNameFa: minor.nameFa,
+        succeeded: true,
+        detailFa: `دولت هم‌سو با ${actor.nameFa} در ${minor.nameFa} روی کار آمد!`,
+      });
+      addNews(room, {
+        agencyFa: 'الجزیره سیاسی',
+        category: 'ESPIONAGE',
+        breaking: false,
+        headlineFa: `تحول سیاسی در ${minor.nameFa}؛ دولت جدید پیمان راهبردی با ${actor.nameFa} امضا کرد`,
+        bodyFa: 'ناظران بین‌المللی از تغییر آرایش ژئوپولیتیک منطقه خبر می‌دهند.',
+        involvedCountries: [actor.id],
+      });
+    } else {
+      summaries[actor.id].myOperations.push({
+        titleFa: `کودتای اطلاعاتی در ${minor.nameFa}`,
+        targetNameFa: minor.nameFa,
+        succeeded: false,
+        detailFa: `گارد ریاست‌جمهوری ${minor.nameFa} کودتا را خنثی کرد.`,
+      });
+    }
+  }
+
+  // 2B. GROUPED MULTI-ATTACKER CONTESTED CONQUEST RESOLUTION
+  const conquestByMinor: Record<string, GameOrder[]> = {};
+  for (const ord of minorOrders) {
+    if (ord.minorOpType !== 'CONQUER_ANNEX' || !ord.targetMinorId) continue;
+    if (!conquestByMinor[ord.targetMinorId]) conquestByMinor[ord.targetMinorId] = [];
+    conquestByMinor[ord.targetMinorId].push(ord);
+  }
+
+  for (const [minorId, ords] of Object.entries(conquestByMinor)) {
+    const minor = room.minorNations[minorId];
+    if (!minor) continue;
+
+    const validOrds = ords.filter((o) => {
+      const a = room.countries[o.actor];
+      return a && !a.isEliminated && minor.conqueredBy !== a.id;
+    });
+    if (validOrds.length === 0) continue;
+
+    room.market.globalTension = clamp(room.market.globalTension + 8, 0, 100);
+
+    // Owner/Protector diplomatic backlash
+    const protectorId = minor.conqueredBy || minor.alignedWith;
+    const protector = protectorId ? room.countries[protectorId] : null;
+    for (const o of validOrds) {
+      const actor = room.countries[o.actor];
+      if (protector && !protector.isEliminated && protector.id !== actor.id && !protector.allies.includes(actor.id)) {
+        adjustRelation(actor, protector, minor.conqueredBy ? -28 : -20);
+        protector.lastAttackedBy = actor.id;
+        summaries[protector.id].incomingAttacks.push({
+          attackerId: actor.id,
+          attackerLabelFa: actor.nameFa,
+          titleFa: minor.conqueredBy ? `⚔️ تهاجم به استان ضمیمه‌شده «${minor.nameFa}»!` : `⚠️ حمله به متحد منطقه‌ای «${minor.nameFa}»`,
+          repelled: false,
+          detailFa: `نیروهای ${actor.nameFa} عملیات تهاجمی علیه مواضع ${minor.nameFa} را آغاز کردند.`,
+        });
+      }
+    }
+
+    // Group attackers into allied/coalition blocs
+    const blocs: GameOrder[][] = [];
+    for (const o of validOrds) {
+      const a = room.countries[o.actor];
+      const existingBloc = blocs.find((bloc) =>
+        bloc.some((bo) => {
+          const b = room.countries[bo.actor];
+          return a.id === b.id || a.allies.includes(b.id) || (a.coalitionId && a.coalitionId === b.coalitionId);
+        })
+      );
+      if (existingBloc) existingBloc.push(o);
+      else blocs.push([o]);
+    }
+
+    const scoreOrder = (o: GameOrder) => {
+      const a = room.countries[o.actor];
+      const ev = evaluateMinorOpDetails(a, minor, 'CONQUER_ANNEX', room.countries, room.minorNations);
+      const mil = computeCountryMilitary(a);
+      return ev.winPct + mil.attackScore * 0.16 + Math.random() * 14;
+    };
+
+    const scoredBlocs = blocs
+      .map((bloc) => {
+        const items = bloc.map((o) => ({ o, score: scoreOrder(o) })).sort((x, y) => y.score - x.score);
+        const totalScore = items.reduce((s, it) => s + it.score, 0);
+        return { bloc: items.map((it) => it.o), lead: items[0].o, totalScore };
+      })
+      .sort((a, b) => b.totalScore - a.totalScore);
+
+    const winnerBloc = scoredBlocs[0];
+    const loserBlocs = scoredBlocs.slice(1);
+
+    // Rival bloc clashes before garrison assault!
+    for (const lb of loserBlocs) {
+      for (const rivalOrd of lb.bloc) {
+        const rival = room.countries[rivalOrd.actor];
+        const leadWinner = room.countries[winnerBloc.lead.actor];
+        adjustRelation(rival, leadWinner, -18);
+        const lostUnit = loseRandomWeaponUnit(rival, ['ARMOR', 'FIGHTER', 'DRONE']);
+        const detail = `برخورد همزمان با لشکر رقیب (${leadWinner.nameFa}) در محور «${minor.nameFa}»؛ ستون شما ناچار به عقب‌نشینی شد${lostUnit ? ` (انهدام ۱× ${lostUnit})` : ''}.`;
+        summaries[rival.id].myOperations.push({
+          titleFa: `نبرد همزمان با ${leadWinner.nameFa} بر سر ${minor.nameFa}`,
+          targetId: leadWinner.id,
+          targetNameFa: minor.nameFa,
+          succeeded: false,
+          detailFa: detail,
+        });
+        roundBattles.push({
+          id: uid('btl-mclash'),
+          round: resolvedRoundNum,
+          attacker: rival.id,
+          defender: leadWinner.id,
+          opTitleFa: `رقابت نظامی همزمان بر سر «${minor.nameFa}»`,
+          succeeded: false,
+          interceptRatePct: 65,
+          summaryFa: detail,
+          attackerLossesFa: lostUnit || 'عقب‌نشینی تاکتیکی',
+          defenderLossesFa: 'تحمیل ۱۲٪ فرسایش',
+          lootB: 0,
+        });
+        newVisuals.push({
+          id: uid('vis-m'),
+          round: resolvedRoundNum,
+          from: rival.coordinates,
+          to: minor.coordinates,
+          fromCountry: rival.id,
+          toMinorId: minor.id,
+          kind: 'INVASION',
+          labelFa: rivalOrd.summaryFa,
+          intercepted: true,
+        });
+      }
+      const rivalLead = room.countries[lb.lead.actor];
+      const leadWinner = room.countries[winnerBloc.lead.actor];
+      addNews(room, {
+        agencyFa: 'رویترز جنگ',
+        category: 'WAR',
+        breaking: true,
+        headlineFa: `⚔️ درگیری دو قدرت در یک خاک ثالث: نیروهای ${leadWinner.nameFa} ستون‌های ${rivalLead.nameFa} را از محور «${minor.nameFa}» عقب راندند!`,
+        bodyFa: 'همزمان‌شدن دو تهاجم غیرهم‌پیمان به یک کشور باعث نبرد مستقیم بر سر منطقه نفوذ شد.',
+        involvedCountries: [leadWinner.id, rivalLead.id],
+      });
+    }
+
+    // Winning bloc vs minor garrison (allied joint push if multiple allies!)
+    const blocActors = winnerBloc.bloc.map((o) => room.countries[o.actor]);
+    const blocIds = blocActors.map((a) => a.id);
+    const leadActor =
+      (minor.occupierId && blocActors.find((a) => a.id === minor.occupierId)) ||
+      room.countries[winnerBloc.lead.actor];
+    const leadEv = evaluateMinorOpDetails(leadActor, minor, 'CONQUER_ANNEX', room.countries, room.minorNations);
+    const allyBonus = (blocActors.length - 1) * 14;
+    const contestFactor = loserBlocs.length > 0 ? 0.88 : 1;
+    const combinedWinPct = clamp(leadEv.winPct + allyBonus, 14, 95);
+    const succeeded = Math.random() * 100 < combinedWinPct;
+    const combinedProgress = Math.round((leadEv.expectedProgressPct + (blocActors.length - 1) * 20) * contestFactor);
+
+    for (const a of blocActors) {
+      newVisuals.push({
+        id: uid('vis-m'),
+        round: resolvedRoundNum,
+        from: a.coordinates,
+        to: minor.coordinates,
+        fromCountry: a.id,
+        toMinorId: minor.id,
+        kind: 'INVASION',
+        labelFa: blocActors.length > 1 ? `🤝 عملیات مشترک تصرف ${minor.nameFa}` : `⚔️ لشکرکشی به ${minor.nameFa}`,
+        intercepted: !succeeded,
+      });
+    }
+
+    newReplays.push({
+      id: uid('rep-mconq'),
+      round: resolvedRoundNum,
+      from: leadActor.coordinates,
+      to: minor.coordinates,
+      attackerId: leadActor.id,
+      attackerNameFa: blocActors.length > 1 ? `${leadActor.nameFa} و متحدان` : leadActor.nameFa,
+      targetNameFa: minor.nameFa,
+      kind: 'GROUND',
+      succeeded,
+      intercepted: !succeeded,
+      headlineFa: succeeded
+        ? `⚔️ پیشروی نیروهای ${blocActors.map((a) => a.nameFa).join(' + ')} در خاک «${minor.nameFa}»!`
+        : `🛡️ دفع تهاجم ${leadActor.nameFa} در خطوط دفاعی «${minor.nameFa}»!`,
+      impactBadgeFa: succeeded ? `🏴 پیشروی +${combinedProgress}٪` : '🛡️ مقاومت سرسختانه!',
+      categoryLabelFa: minor.conqueredBy ? 'نبرد بر سر استان ضمیمه‌شده' : 'تهاجم منطقه‌ای',
+    });
+
+    if (succeeded) {
+      const wasOccupiedByEnemy = Boolean(minor.conqueredBy && !blocIds.includes(minor.conqueredBy));
+      let baseOcc = 0;
+      if (wasOccupiedByEnemy) {
+        // First break enemy's 100% annexation!
+        minor.conqueredBy = null;
+        minor.alignedWith = null;
+        baseOcc = Math.max(0, (minor.occupationPct || 100) - combinedProgress);
+        if (baseOcc <= 50) {
+          minor.occupierId = leadActor.id;
+          baseOcc = Math.max(30, combinedProgress - 20);
+        }
+      } else {
+        const sameBlocOccupier = Boolean(minor.occupierId && blocIds.includes(minor.occupierId));
+        baseOcc = sameBlocOccupier ? minor.occupationPct || 0 : 0;
+        minor.occupierId = leadActor.id;
       }
 
-      if (succeeded) {
-        const baseOcc = minor.occupierId === actor.id ? minor.occupationPct || 0 : 0;
-        const nextOcc = clamp(baseOcc + ev.expectedProgressPct, 0, 100);
-        minor.occupierId = actor.id;
-        minor.occupationPct = nextOcc;
-        actor.militaryXp += 12;
+      const nextOcc = clamp(wasOccupiedByEnemy && minor.occupierId !== leadActor.id ? baseOcc : baseOcc + combinedProgress, 15, 100);
+      minor.occupationPct = nextOcc;
 
-        if (nextOcc >= 100) {
-          minor.conqueredBy = actor.id;
-          minor.alignedWith = actor.id;
-          minor.occupationPct = 100;
-          minor.garrisonPower = Math.round(minor.garrisonPower * 0.88);
-          const instantLoot = Math.max(12, Math.round(minor.gdpB * 0.07));
-          actor.treasuryB += instantLoot;
-          actor.oilReserve += minor.oilBonus;
-
-          const detail = `تصرف ۱۰۰٪ تکمیل شد! پرچم ${actor.nameFa} بر فراز پایتخت «${minor.nameFa}» برافراشته شد (+$${instantLoot}B غنیمت و الحاق دائمی منابع)!`;
-          summaries[actor.id].myOperations.push({
+      if (minor.occupierId === leadActor.id && nextOcc >= 100) {
+        minor.conqueredBy = leadActor.id;
+        minor.alignedWith = leadActor.id;
+        minor.occupationPct = 100;
+        minor.garrisonPower = Math.max(55, Math.round(minor.garrisonPower * 0.9));
+        const totalLoot = Math.max(14, Math.round(minor.gdpB * 0.075));
+        const shareLoot = Math.max(6, Math.round(totalLoot / blocActors.length));
+        for (const a of blocActors) {
+          a.militaryXp += 14;
+          a.treasuryB += shareLoot;
+          if (a.id === leadActor.id) a.oilReserve += minor.oilBonus;
+          const detail =
+            blocActors.length > 1
+              ? `عملیات مشترک متفقین پیروز شد! پرچم ${leadActor.nameFa} در پایتخت «${minor.nameFa}» برافراشته شد (سهم غنیمت شما: +$${shareLoot}B).`
+              : `تصرف ۱۰۰٪ تکمیل شد! پرچم ${leadActor.nameFa} بر فراز پایتخت «${minor.nameFa}» برافراشته شد (+$${shareLoot}B غنیمت و الحاق دائمی منابع)!`;
+          summaries[a.id].myOperations.push({
             titleFa: `الحاق کامل خاک ${minor.nameFa}`,
             targetNameFa: minor.nameFa,
             succeeded: true,
             detailFa: detail,
           });
-          const hl = `🏴 الحاق کامل سرزمینی: ارتش ${actor.nameFa} پس از درهم شکستن خطوط دفاعی، سراسر خاک «${minor.nameFa}» را ضمیمه قلمرو خود کرد!`;
-          worldHighlightsFa.push(hl);
-          addNews(room, {
-            agencyFa: 'رویترز جنگ / آسوشیتدپرس',
-            category: 'WAR',
-            breaking: true,
-            headlineFa: hl,
-            bodyFa: detail,
-            involvedCountries: [actor.id],
-          });
-        } else {
-          const partialLoot = Math.max(5, Math.round(minor.gdpB * 0.03));
-          actor.treasuryB += partialLoot;
-          const detail = `پیشروی موفق! ستون‌های زرهی ${actor.nameFa} اکنون ${nextOcc}٪ از خاک «${minor.nameFa}» را در اشغال دارند (+$${partialLoot}B غنیمت جنگی). در ماه آینده عملیات نهایی الحاق را اجرا کنید!`;
-          summaries[actor.id].myOperations.push({
-            titleFa: `پیشروی نظامی در خاک ${minor.nameFa} (${nextOcc}٪ اشغال)`,
+        }
+        const hl = `🏴 الحاق کامل سرزمینی: نیروهای ${blocActors.map((a) => a.nameFa).join(' و ')} سراسر خاک «${minor.nameFa}» را به قلمرو ${leadActor.nameFa} ضمیمه کردند!`;
+        worldHighlightsFa.push(hl);
+        addNews(room, {
+          agencyFa: 'رویترز جنگ / آسوشیتدپرس',
+          category: 'WAR',
+          breaking: true,
+          headlineFa: hl,
+          bodyFa: `حاکمیت جدید ${leadActor.nameFa} بر منابع انرژی و کشاورزی ${minor.nameFa} مستقر شد.`,
+          involvedCountries: blocIds,
+        });
+      } else {
+        const partialLoot = Math.max(5, Math.round((minor.gdpB * 0.03) / blocActors.length));
+        for (const a of blocActors) {
+          a.militaryXp += 10;
+          a.treasuryB += partialLoot;
+          const detail =
+            minor.occupierId === leadActor.id
+              ? `پیشروی موفق! کنترل «${minor.nameFa}» به ${nextOcc}٪ رسید (+$${partialLoot}B غنیمت). برای الحاق کامل، ماه آینده مجدداً پیشروی کنید!`
+              : `ضربه سنگین به نیروهای اشغالگر در «${minor.nameFa}»! سلطه دشمن به ${nextOcc}٪ کاهش یافت و انحصار اشغال شکسته شد.`;
+          summaries[a.id].myOperations.push({
+            titleFa: `نبرد در محور ${minor.nameFa} (${nextOcc}٪)`,
             targetNameFa: minor.nameFa,
             succeeded: true,
             detailFa: detail,
           });
-          addNews(room, {
-            agencyFa: 'الجزیره نظامی',
-            category: 'WAR',
-            breaking: false,
-            headlineFa: `⚔️ نبرد سنگین در مرزهای «${minor.nameFa}»؛ ارتش ${actor.nameFa} ${nextOcc}٪ خاک این کشور را به اشغال درآورد`,
-            bodyFa: 'خطوط مقدم جدید روی نقشه جهانی ترسیم شد و مقاومت در پایتخت ادامه دارد.',
-            involvedCountries: [actor.id],
-          });
         }
-      } else {
-        const lostUnit = loseRandomWeaponUnit(actor, ['ARMOR', 'FIGHTER', 'DRONE']);
-        const detail = `مقاومت سرسختانه ارتش ملی ${minor.nameFa} پیشروی زرهی را متوقف کرد!${
+        addNews(room, {
+          agencyFa: 'الجزیره نظامی',
+          category: 'WAR',
+          breaking: false,
+          headlineFa: `⚔️ نبرد سنگین در «${minor.nameFa}»؛ وضعیت کنترل نظامی در ${nextOcc}٪ ثبت شد`,
+          bodyFa: 'خطوط مقدم جدید روی نقشه جهانی ترسیم شد و نبرد برای کنترل نهایی ادامه دارد.',
+          involvedCountries: blocIds,
+        });
+      }
+    } else {
+      for (const a of blocActors) {
+        const lostUnit = loseRandomWeaponUnit(a, ['ARMOR', 'FIGHTER', 'DRONE']);
+        const detail = `مقاومت سرسختانه مدافعان «${minor.nameFa}» پیشروی را متوقف کرد!${
           lostUnit ? ` (تلفات مهاجم: ۱× ${lostUnit})` : ''
         }`;
-        summaries[actor.id].myOperations.push({
+        summaries[a.id].myOperations.push({
           titleFa: `لشکرکشی به ${minor.nameFa}`,
           targetNameFa: minor.nameFa,
           succeeded: false,
           detailFa: detail,
-        });
-      }
-    } else {
-      // COVERT_COUP
-      if (succeeded) {
-        minor.conqueredBy = null;
-        minor.occupierId = null;
-        minor.occupationPct = 0;
-        minor.alignedWith = actor.id;
-        summaries[actor.id].myOperations.push({
-          titleFa: `کودتا و هم‌سوسازی دولت ${minor.nameFa}`,
-          targetNameFa: minor.nameFa,
-          succeeded: true,
-          detailFa: `دولت هم‌سو با ${actor.nameFa} در ${minor.nameFa} روی کار آمد!`,
-        });
-        addNews(room, {
-          agencyFa: 'الجزیره سیاسی',
-          category: 'ESPIONAGE',
-          breaking: false,
-          headlineFa: `تحول سیاسی در ${minor.nameFa}؛ دولت جدید پیمان راهبردی با ${actor.nameFa} امضا کرد`,
-          bodyFa: 'ناظران بین‌المللی از تغییر آرایش ژئوپولیتیک منطقه خبر می‌دهند.',
-          involvedCountries: [actor.id],
-        });
-      } else {
-        summaries[actor.id].myOperations.push({
-          titleFa: `کودتای اطلاعاتی در ${minor.nameFa}`,
-          targetNameFa: minor.nameFa,
-          succeeded: false,
-          detailFa: `گارد ریاست‌جمهوری ${minor.nameFa} کودتا را خنثی کرد.`,
         });
       }
     }
@@ -3502,15 +4173,24 @@ export function resolveCurrentRound(room: GameRoomState): void {
       } else if (res.kind === 'CEASEFIRE_DEMAND') {
         room.market.globalTension = clamp(room.market.globalTension - 18, 8, 100);
       } else if (res.kind === 'OPEC_OIL_CUT') {
-        room.market.oilPriceUsd = clamp(room.market.oilPriceUsd + 22, 60, 245);
+        room.market.opecSupplyModifierUsd = clamp((room.market.opecSupplyModifierUsd || 0) + 22, -35, 50);
       } else if (res.kind === 'OPEC_OIL_BOOST') {
-        room.market.oilPriceUsd = clamp(room.market.oilPriceUsd - 18, 58, 245);
+        room.market.opecSupplyModifierUsd = clamp((room.market.opecSupplyModifierUsd || 0) - 18, -35, 50);
       } else if (res.kind === 'EMERGENCY_AID_PACKAGE' && targetC && !targetC.isEliminated) {
         targetC.treasuryB += 45;
         targetC.approval = clamp(targetC.approval + 10, 0, 100);
         targetC.devastation = clamp(targetC.devastation - 18, 0, 100);
       } else if (res.kind === 'IAEA_INSPECTION' && targetC && !targetC.isEliminated) {
         targetC.nuclearProgress = clamp(targetC.nuclearProgress - 18, 0, 100);
+      } else if (res.kind === 'ARMS_EMBARGO' && targetC && !targetC.isEliminated) {
+        for (const voter of res.votesYes.slice(0, 6)) {
+          if (voter !== targetC.id && !targetC.sanctionedBy.includes(voter)) {
+            targetC.sanctionedBy.push(voter);
+          }
+        }
+        if (!targetC.diplomaticCommitments) targetC.diplomaticCommitments = {};
+        targetC.diplomaticCommitments[`ARMS_EMBARGO:${targetC.id}`] = room.round + 3;
+        targetC.treasuryB = Math.max(0, targetC.treasuryB - Math.min(targetC.treasuryB, 18));
       }
 
       const hl = `⚖️ تصویب قطعنامه در «${res.committeeFa}»: ${res.titleFa} (${res.votesYes.length} رای موافق در برابر ${res.votesNo.length})`;
@@ -3547,19 +4227,14 @@ export function resolveCurrentRound(room: GameRoomState): void {
   }
 
   // =========================================================================
-  // 5. GLOBAL MARKET & WORLD EVENTS
+  // 5. GLOBAL MARKET & WORLD EVENTS (DETERMINISTIC OIL EQUILIBRIUM)
   // =========================================================================
-  let targetOilPrice = 80;
-  for (const cp of Object.values(room.chokepoints)) {
-    if (cp.status === 'BLOCKADED') targetOilPrice += Math.round(cp.oilImpactFactor * 95);
-    else if (cp.status === 'RESTRICTED') targetOilPrice += Math.round(cp.oilImpactFactor * 36);
-  }
-  targetOilPrice += Math.round(room.market.globalTension * 0.42);
+  room.market.opecSupplyModifierUsd = Math.round((room.market.opecSupplyModifierUsd || 0) * 0.68);
 
   if (room.settings.gmMode === 'AUTO') {
     const ev =
       REAL_WORLD_EVENTS[(resolvedRoundNum * 3 + Math.floor(Math.random() * REAL_WORLD_EVENTS.length)) % REAL_WORLD_EVENTS.length];
-    targetOilPrice += ev.oilDeltaUsd;
+    room.market.opecSupplyModifierUsd = clamp((room.market.opecSupplyModifierUsd || 0) + ev.oilDeltaUsd, -35, 50);
     room.market.foodPriceIndex = clamp(room.market.foodPriceIndex + ev.foodDelta, 75, 230);
     room.market.globalTension = clamp(room.market.globalTension + ev.tensionDelta, 8, 100);
     worldHighlightsFa.push(`🌍 ${ev.headlineFa}`);
@@ -3591,10 +4266,12 @@ export function resolveCurrentRound(room: GameRoomState): void {
     });
   }
 
-  room.market.oilPriceUsd = clamp(Math.round(room.market.oilPriceUsd * 0.45 + targetOilPrice * 0.55), 58, 245);
-  room.market.gasPriceIndex = clamp(Math.round(85 + (room.market.oilPriceUsd - 70) * 0.92), 75, 255);
   if (milOrders.length === 0) {
     room.market.globalTension = clamp(room.market.globalTension - 4, 10, 100);
+  }
+  recomputeGlobalOilEquilibrium(room);
+  for (const cp of Object.values(room.chokepoints)) {
+    cp.changedThisRound = false;
   }
 
   // =========================================================================
@@ -3615,12 +4292,12 @@ export function resolveCurrentRound(room: GameRoomState): void {
         if (aRival !== bRival) return bRival - aRival;
         return room.countries[b].gdpB - room.countries[a].gdpB;
       });
-      for (const tid of candidateTargets.slice(0, reconLv)) {
+      for (const tid of candidateTargets.slice(0, reconLv * 2)) {
         c.knownIntel[tid] = captureSnapshot(room, room.countries[tid]);
       }
     }
 
-    const econ = computeEconomyProjection(c, room.market, room.chokepoints, room.minorNations);
+    const econ = computeEconomyProjection(c, room.market, room.chokepoints, room.minorNations, room.coalitions);
     c.treasuryB = Math.max(0, c.treasuryB + econ.netIncomeB);
     c.oilReserve = Math.min(550, c.oilReserve + econ.netOil);
     c.gasReserve = Math.min(550, c.gasReserve + econ.netGas);
@@ -3716,6 +4393,8 @@ export function resolveCurrentRound(room: GameRoomState): void {
     c.assassinationsUsedThisRound = 0;
     c.spotSalesUsedThisRound = 0;
     c.missionRerollsUsedThisRound = 0;
+    c.policySwitchedThisRound = false;
+    c.smartEconUsedThisRound = 0;
     c.requestsSentToThisRound = [];
     c.isReady = false;
     c.incomingAlertActive = false;
@@ -3726,7 +4405,26 @@ export function resolveCurrentRound(room: GameRoomState): void {
   }
 
   room.visualEvents = newVisuals;
-  room.lastRoundReplay = newReplays.slice(0, 18);
+  const replayPriority: Partial<Record<CinematicReplayEvent['kind'], number>> = {
+    NUCLEAR: 100,
+    SECRET_AMBUSH: 95,
+    GROUND: 88,
+    MISSILE: 82,
+    AIR: 80,
+    NAVAL: 78,
+    ASAT: 76,
+    CHOKEPOINT: 72,
+    UN_DECISION: 66,
+    DIPLOMACY_SHOCK: 60,
+    PROXY: 56,
+    CYBER: 54,
+    SPACE_LAUNCH: 50,
+    WORLD_HEADLINE: 32,
+  };
+  room.lastRoundReplay = newReplays
+    .filter((ev) => !(ev.kind === 'SPACE_LAUNCH' && ev.attackerId && room.countries[ev.attackerId]?.playerId === null))
+    .sort((a, b) => (replayPriority[b.kind] || 40) - (replayPriority[a.kind] || 40))
+    .slice(0, 16);
   room.battles = [...roundBattles, ...room.battles].slice(0, 40);
   refreshSecretMissions(room);
   updateRankingsAndDefcon(room);
@@ -3775,6 +4473,16 @@ export function resolveCurrentRound(room: GameRoomState): void {
 
   room.round += 1;
   room.calendarLabelFa = getCalendarLabelFa(room.round);
+  proposeNewRoundAIResolutions(room, (agencyFa, headlineFa, bodyFa, involved) => {
+    addNews(room, {
+      agencyFa,
+      category: 'DIPLOMACY',
+      breaking: true,
+      headlineFa,
+      bodyFa,
+      involvedCountries: involved,
+    });
+  });
   // Rotate Interactive Global Flashpoints (Idea #4 — spawns on Round 2, 5, 8, 11...)
   if (room.round % 3 === 2) {
     const tpl =
@@ -3887,7 +4595,7 @@ function executeRealisticMilitaryClash(
 
   // === 0a. SPACE COMMAND: ANTI-SATELLITE (ASAT) STRIKE (Idea #5!) ===
   if (opType === 'ASAT_STRIKE') {
-    const winPct = Math.max(12, evaluateMilitaryOpDetails(actor, target, opType, room.round, room.minorNations).winPct - secretAmbushBonus * 0.5);
+    const winPct = Math.max(12, evaluateMilitaryOpDetails(actor, target, opType, room.round, room.minorNations, room.countries).winPct - secretAmbushBonus * 0.5);
     const succeeded = (target.orbitalSatellites || 0) > 0 && Math.random() * 100 < winPct;
 
     newVisuals.push({
@@ -3976,12 +4684,25 @@ function executeRealisticMilitaryClash(
         detailFa: hl,
       });
     }
+    roundBattles.push({
+      id: uid('btl-asat'),
+      round: room.round,
+      attacker: actor.id,
+      defender: target.id,
+      opTitleFa: 'عملیات ضدماهواره (ASAT)',
+      succeeded,
+      interceptRatePct: defMil.interceptRate,
+      summaryFa: hl,
+      attackerLossesFa: succeeded ? 'ناچیز' : 'شکست رهگیری مداری',
+      defenderLossesFa: succeeded ? '۱× ماهواره مداری + ۳۸٪ رادار' : 'صفر',
+      lootB: 0,
+    });
     return;
   }
 
   // === 0. LIBERATION COUNTEROFFENSIVE ===
   if (opType === 'LIBERATION_COUNTEROFFENSIVE') {
-    const winPct = evaluateMilitaryOpDetails(actor, target, opType, room.round, room.minorNations).winPct;
+    const winPct = evaluateMilitaryOpDetails(actor, target, opType, room.round, room.minorNations, room.countries).winPct;
     const succeeded = Math.random() * 100 < winPct;
     newVisuals.push({
       id: uid('vis-lib'),
@@ -4096,11 +4817,24 @@ function executeRealisticMilitaryClash(
       worldHighlightsFa.push(msg);
       addNews(room, { agencyFa: '🔴 وضعیت اضطراری جهانی (DEFCON 1)', category: 'WAR', breaking: true, headlineFa: msg, bodyFa: 'ستاد بحران کشور هدف عملیات بازسازی اضطراری را آغاز کرد و شورای امنیت مهاجم را تحریم نمود.', involvedCountries: [actor.id, target.id] });
     }
+    roundBattles.push({
+      id: uid('btl-nuk'),
+      round: room.round,
+      attacker: actor.id,
+      defender: target.id,
+      opTitleFa: 'ضربه استراتژیک هسته‌ای',
+      succeeded: !intercepted,
+      interceptRatePct: Math.round(interceptChance),
+      summaryFa: intercepted ? `رهگیری کلاهک هسته‌ای ${actor.nameFa}` : `اصابت کلاهک هسته‌ای به ${target.nameFa} (ویرانی +۳۸٪)`,
+      attackerLossesFa: '۱× کلاهک هسته‌ای',
+      defenderLossesFa: intercepted ? 'صفر' : '-۲۸٪ GDP و تخریب شدید زیرساخت‌ها',
+      lootB: 0,
+    });
     return;
   }
 
   room.market.globalTension = clamp(room.market.globalTension + 8, 0, 100);
-  const baseWinPct = evaluateMilitaryOpDetails(actor, target, opType, room.round, room.minorNations).winPct;
+  const baseWinPct = evaluateMilitaryOpDetails(actor, target, opType, room.round, room.minorNations, room.countries).winPct;
   const winPct = Math.max(10, baseWinPct - secretAmbushBonus);
   const succeeded = Math.random() * 100 < winPct;
 
@@ -4177,6 +4911,19 @@ function executeRealisticMilitaryClash(
       summaries[actor.id].myOperations.push({ titleFa: `عملیات هوایی علیه ${target.nameFa}`, targetId: target.id, targetNameFa: target.nameFa, succeeded: true, detailFa: detail });
       summaries[target.id].incomingAttacks.push({ attackerId: actor.id, attackerLabelFa: actor.nameFa, titleFa: `حمله هوایی جنگنده‌های ${actor.nameFa}`, repelled: false, detailFa: detail });
       addNews(room, { agencyFa: 'جینز دیفنس (نبرد هوایی)', category: 'WAR', breaking: true, headlineFa: `✈️ نبرد سنگین هوایی بر فراز ${target.nameFa}؛ نفوذ اسکادران‌های ${actor.nameFa}`, bodyFa: detail, involvedCountries: [actor.id, target.id] });
+      roundBattles.push({
+        id: uid('btl-air'),
+        round: room.round,
+        attacker: actor.id,
+        defender: target.id,
+        opTitleFa: 'عملیات هوایی و سرکوب پدافند (SEAD)',
+        succeeded: true,
+        interceptRatePct: defMil.interceptRate,
+        summaryFa: detail,
+        attackerLossesFa: 'ناچیز',
+        defenderLossesFa: shotDownEnemy ? `۱× ${shotDownEnemy} + ۳۲٪ پدافند` : '۳۲٪ پدافند و خسارت زیرساخت',
+        lootB: 0,
+      });
     } else {
       const lostJet = atkMil.fighterCount > 0 && Math.random() < 0.55 ? loseRandomWeaponUnit(actor, ['FIGHTER', 'BOMBER']) : null;
       const detail = `پدافند و جنگنده‌های رهگیر ${target.nameFa} حمله هوایی را دفع کردند!${
@@ -4184,6 +4931,19 @@ function executeRealisticMilitaryClash(
       }`;
       summaries[actor.id].myOperations.push({ titleFa: `عملیات هوایی علیه ${target.nameFa}`, targetId: target.id, targetNameFa: target.nameFa, succeeded: false, detailFa: detail });
       summaries[target.id].incomingAttacks.push({ attackerId: actor.id, attackerLabelFa: actor.nameFa, titleFa: `دفع حمله هوایی ${actor.nameFa}`, repelled: true, detailFa: detail });
+      roundBattles.push({
+        id: uid('btl-air'),
+        round: room.round,
+        attacker: actor.id,
+        defender: target.id,
+        opTitleFa: 'عملیات هوایی و سرکوب پدافند',
+        succeeded: false,
+        interceptRatePct: defMil.interceptRate,
+        summaryFa: detail,
+        attackerLossesFa: lostJet ? `۱× ${lostJet}` : 'ناچیز',
+        defenderLossesFa: 'صفر',
+        lootB: 0,
+      });
     }
     return;
   }
@@ -4216,6 +4976,19 @@ function executeRealisticMilitaryClash(
       summaries[actor.id].myOperations.push({ titleFa: `عملیات دریایی علیه ${target.nameFa}`, targetId: target.id, targetNameFa: target.nameFa, succeeded: true, detailFa: detail });
       summaries[target.id].incomingAttacks.push({ attackerId: actor.id, attackerLabelFa: actor.nameFa, titleFa: `محاصره دریایی بنادر توسط ${actor.nameFa}`, repelled: false, detailFa: detail });
       addNews(room, { agencyFa: 'رویترز دریایی', category: 'WAR', breaking: true, headlineFa: `⚓ نبرد دریایی: ناوگان ${actor.nameFa} بنادر استراتژیک ${target.nameFa} را محاصره کرد!`, bodyFa: detail, involvedCountries: [actor.id, target.id] });
+      roundBattles.push({
+        id: uid('btl-nav'),
+        round: room.round,
+        attacker: actor.id,
+        defender: target.id,
+        opTitleFa: 'نبرد دریایی و محاصره بنادر',
+        succeeded: true,
+        interceptRatePct: defMil.interceptRate,
+        summaryFa: detail,
+        attackerLossesFa: 'ناچیز',
+        defenderLossesFa: sunkNaval ? `۱× ${sunkNaval} + ${oilSeized} نفت` : `${oilSeized} نفت + محاصره`,
+        lootB: 0,
+      });
     } else {
       const lostShip = atkMil.navalCount > 0 && Math.random() < 0.5 ? loseRandomWeaponUnit(actor, ['NAVAL']) : null;
       const detail = `پدافند ساحلی و موشک‌های ضدناو ${target.nameFa} ناوگان مهاجم را عقب راندند!${
@@ -4223,6 +4996,19 @@ function executeRealisticMilitaryClash(
       }`;
       summaries[actor.id].myOperations.push({ titleFa: `عملیات دریایی علیه ${target.nameFa}`, targetId: target.id, targetNameFa: target.nameFa, succeeded: false, detailFa: detail });
       summaries[target.id].incomingAttacks.push({ attackerId: actor.id, attackerLabelFa: actor.nameFa, titleFa: `دفع ناوگان دریایی ${actor.nameFa}`, repelled: true, detailFa: detail });
+      roundBattles.push({
+        id: uid('btl-nav'),
+        round: room.round,
+        attacker: actor.id,
+        defender: target.id,
+        opTitleFa: 'نبرد دریایی و محاصره بنادر',
+        succeeded: false,
+        interceptRatePct: defMil.interceptRate,
+        summaryFa: detail,
+        attackerLossesFa: lostShip ? `۱× ${lostShip}` : 'ناچیز',
+        defenderLossesFa: 'صفر',
+        lootB: 0,
+      });
     }
     return;
   }
@@ -4338,6 +5124,19 @@ function executeRealisticMilitaryClash(
     const detail = `سپر پدافندی ${target.nameFa} (${effectiveIntercept}٪ رهگیری) موج پهپادها و موشک‌های شلیک‌شده را منهدم کرد!`;
     summaries[actor.id].myOperations.push({ titleFa: `حمله موشکی به ${target.nameFa}`, targetId: target.id, targetNameFa: target.nameFa, succeeded: false, detailFa: detail });
     summaries[target.id].incomingAttacks.push({ attackerId: actor.id, attackerLabelFa: actor.nameFa, titleFa: `رهگیری موفق موشک‌های ${actor.nameFa}`, repelled: true, detailFa: detail });
+    roundBattles.push({
+      id: uid('btl-msl'),
+      round: room.round,
+      attacker: actor.id,
+      defender: target.id,
+      opTitleFa: 'حمله موشکی و پهپادی ترکیبی',
+      succeeded: false,
+      interceptRatePct: effectiveIntercept,
+      summaryFa: detail,
+      attackerLossesFa: 'انهدام موج موشکی',
+      defenderLossesFa: 'صفر',
+      lootB: 0,
+    });
     return;
   }
 
@@ -4392,6 +5191,19 @@ function executeRealisticMilitaryClash(
 
   const hl = `🚀 اصابت موشک‌های ${actor.nameFa} به خاک ${target.nameFa}: ${hitDetail}`;
   worldHighlightsFa.push(hl);
+  roundBattles.push({
+    id: uid('btl-msl'),
+    round: room.round,
+    attacker: actor.id,
+    defender: target.id,
+    opTitleFa: isCounterSalvo ? 'ضربه موشکی متقابل' : 'حمله موشکی و پهپادی ترکیبی',
+    succeeded: true,
+    interceptRatePct: effectiveIntercept,
+    summaryFa: hitDetail,
+    attackerLossesFa: 'صرف موشک/پهپاد',
+    defenderLossesFa: hitDetail,
+    lootB: 0,
+  });
   addNews(room, {
     agencyFa: 'رویترز فوری',
     category: 'WAR',

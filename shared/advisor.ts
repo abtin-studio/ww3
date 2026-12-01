@@ -7,11 +7,13 @@ import {
 import {
   ChokepointId,
   ChokepointState,
+  Coalition,
   CountryId,
   CountryState,
   CovertOpType,
   DifficultyLevel,
   EmergencyActionKind,
+  FalseFlagScenario,
   GameRoomState,
   InfrastructureType,
   MilitaryOpType,
@@ -60,6 +62,30 @@ export function getTotalConstellationSatellites(country: CountryState): number {
   );
 }
 
+export function getSpaceBenefitsSummary(country: CountryState): {
+  totalSats: number;
+  spaceRevenueB: number;
+  attackAccuracyBonusPct: number;
+  fuelSavingsPct: number;
+  interceptBonusPct: number;
+  cyberBonusPct: number;
+  passiveReconTargetsCount: number;
+} {
+  const reconLv = getConstellationLevel(country, 'RECON_OPTICAL');
+  const gnssLv = getConstellationLevel(country, 'GNSS_NAVI');
+  const sbirsLv = getConstellationLevel(country, 'SBIRS_SHIELD');
+  const satcomLv = getConstellationLevel(country, 'SATCOM_EW');
+  return {
+    totalSats: getTotalConstellationSatellites(country),
+    spaceRevenueB: satcomLv * 16,
+    attackAccuracyBonusPct: reconLv * 9 + gnssLv * 8,
+    fuelSavingsPct: Math.min(45, gnssLv * 15),
+    interceptBonusPct: sbirsLv * 10,
+    cyberBonusPct: satcomLv * 9 + reconLv * 5,
+    passiveReconTargetsCount: reconLv * 2,
+  };
+}
+
 export function computeCountryMilitary(country: CountryState): MilitarySummary {
   let rawAttack = 0;
   let rawDefense = 0;
@@ -68,15 +94,15 @@ export function computeCountryMilitary(country: CountryState): MilitarySummary {
   const satcomLv = getConstellationLevel(country, 'SATCOM_EW');
   const spaceDocLv = country.upgrades.SPACE_ORBITAL || 0;
 
-  let airPower = 8 + country.upgrades.AEROSPACE * 12 + gnssLv * 10;
-  let missileDronePower = 10 + country.upgrades.AEROSPACE * 13 + gnssLv * 12 + spaceDocLv * 5;
+  let airPower = 8 + country.upgrades.AEROSPACE * 12 + gnssLv * 12;
+  let missileDronePower = 10 + country.upgrades.AEROSPACE * 13 + gnssLv * 14 + spaceDocLv * 5;
   let navalPower = 8 + country.upgrades.NAVAL_POWER * 14;
   let groundPower = 12 + country.upgrades.ARMOR_LAND * 14;
   let interceptBonus =
     country.infrastructure.RADAR_NETWORK * 3.5 +
     country.upgrades.AIR_DEFENSE * 6 +
-    sbirsLv * 11 +
-    satcomLv * 5 +
+    sbirsLv * 14 +
+    satcomLv * 6 +
     (country.upgrades.AIR_DEFENSE >= 10 ? 12 : 0) +
     (spaceDocLv >= 10 ? 12 : 0);
   let stealthPower = 0;
@@ -147,24 +173,26 @@ export function computeCountryMilitary(country: CountryState): MilitarySummary {
   const fuelReadiness = country.oilReserve <= 0 ? 0.62 : country.oilReserve < 35 ? 0.84 : 1;
   const devastationPenalty = Math.max(0.55, 1 - country.devastation * 0.004);
   const cmdFactor = 1 + country.commanderBuff / 100;
+  const policyAtkMult = country.economicPolicy === 'AUSTERITY_SAVINGS' ? 0.92 : 1;
 
   const atkMult =
     (1 +
       country.upgrades.AEROSPACE * 0.055 +
       country.upgrades.ARMOR_LAND * 0.04 +
       country.upgrades.NAVAL_POWER * 0.04 +
-      gnssLv * 0.05 +
+      gnssLv * 0.07 +
       veteranStars * 0.05 +
       country.infrastructure.AIR_MISSILE_BASE * 0.03) *
     cmdFactor *
     fuelReadiness *
-    devastationPenalty;
+    devastationPenalty *
+    policyAtkMult;
 
   const defMult =
     (1 +
       country.upgrades.AIR_DEFENSE * 0.065 +
       country.upgrades.ARMOR_LAND * 0.05 +
-      sbirsLv * 0.045 +
+      sbirsLv * 0.06 +
       veteranStars * 0.05) *
     cmdFactor *
     fuelReadiness *
@@ -172,17 +200,17 @@ export function computeCountryMilitary(country: CountryState): MilitarySummary {
 
   const attackScore = Math.max(10, Math.round(rawAttack * atkMult));
   const defenseScore = Math.max(10, Math.round(rawDefense * defMult));
-  airPower = Math.round(airPower * cmdFactor * fuelReadiness);
-  missileDronePower = Math.round(missileDronePower * cmdFactor);
-  navalPower = Math.round(navalPower * (1 + country.upgrades.NAVAL_POWER * 0.08) * fuelReadiness);
-  groundPower = Math.round(groundPower * (1 + country.upgrades.ARMOR_LAND * 0.08) * fuelReadiness);
+  airPower = Math.round(airPower * cmdFactor * fuelReadiness * policyAtkMult);
+  missileDronePower = Math.round(missileDronePower * cmdFactor * policyAtkMult);
+  navalPower = Math.round(navalPower * (1 + country.upgrades.NAVAL_POWER * 0.08) * fuelReadiness * policyAtkMult);
+  groundPower = Math.round(groundPower * (1 + country.upgrades.ARMOR_LAND * 0.08) * fuelReadiness * policyAtkMult);
 
   // SBIRS orbital shield prevents radar blindness even during cyber blackouts!
-  const minRadarFloor = sbirsLv > 0 ? 0.56 + sbirsLv * 0.1 : 0.18;
+  const minRadarFloor = sbirsLv > 0 ? 0.62 + sbirsLv * 0.11 : 0.18;
   const radarFactor = Math.max(minRadarFloor, country.radarIntegrity / 100);
   const gridRadarFactor =
     sbirsLv >= 2
-      ? 0.94
+      ? 0.95
       : country.powerGrid < 40
       ? 0.72
       : country.powerGrid < 68
@@ -248,25 +276,33 @@ export function getMaxCovertOrdersPerRound(country: CountryState): number {
 }
 
 export function getMaxSpotSalesPerRound(country: CountryState): number {
-  return (country.upgrades.ECONOMIC_SOVEREIGNTY || 0) >= 6 ? 3 : 2;
+  return (country.upgrades.ECONOMIC_SOVEREIGNTY || 0) >= 5 ? 4 : 3;
 }
 
 export function getDifficultyPlayerCostMult(difficulty: DifficultyLevel, isHuman: boolean): number {
   if (!isHuman) {
-    return difficulty === 'EXTREME' ? 0.82 : difficulty === 'HARD' ? 0.9 : 1;
+    return difficulty === 'EXTREME' ? 0.92 : difficulty === 'HARD' ? 0.96 : 1;
   }
-  return difficulty === 'EXTREME' ? 1.26 : difficulty === 'HARD' ? 1.14 : 1;
+  return difficulty === 'EXTREME' ? 1.1 : difficulty === 'HARD' ? 1.04 : 1;
 }
 
 export function getUpgradeNextCost(
   country: CountryState,
   track: UpgradeTrack,
-  difficulty: DifficultyLevel = 'NORMAL'
+  difficulty: DifficultyLevel = 'NORMAL',
+  coalitions?: Record<string, Coalition>
 ): number {
   const spec = UPGRADE_TRACKS[track];
   const cur = country.upgrades[track] || 0;
   const diffMult = getDifficultyPlayerCostMult(difficulty, country.playerId !== null);
-  return Math.round(spec.baseCostB * (1 + Math.pow(cur, 1.26) * 0.36) * diffMult);
+  const researchDiscount = Math.min(0.2, (country.researchAllies?.length || 0) * 0.08);
+  const coal = country.coalitionId ? coalitions?.[country.coalitionId] : null;
+  const coalTechDiscount = coal?.doctrine === 'TECH_SECURITY' ? 0.1 : 0;
+  const totalDiscount = Math.min(0.28, researchDiscount + coalTechDiscount);
+  return Math.max(
+    18,
+    Math.round(spec.baseCostB * (1 + Math.pow(cur, 1.24) * 0.34) * diffMult * (1 - totalDiscount))
+  );
 }
 
 export function getInfraNextCost(
@@ -277,7 +313,8 @@ export function getInfraNextCost(
   const spec = INFRASTRUCTURE_CATALOG[type];
   const cur = country.infrastructure[type] || 0;
   const damaged = country.damagedInfra?.[type] || 0;
-  const industryDiscount = Math.min(0.32, (country.upgrades.INDUSTRY || 0) * 0.035);
+  const policyDiscount = country.economicPolicy === 'INDUSTRIAL_SURGE' ? 0.12 : 0;
+  const industryDiscount = Math.min(0.4, (country.upgrades.INDUSTRY || 0) * 0.035 + policyDiscount);
   const diffMult = getDifficultyPlayerCostMult(difficulty, country.playerId !== null);
 
   const normalCost = Math.max(
@@ -332,7 +369,7 @@ export function getConstellationUpgradeInfo(
       costB,
       fuelCost,
       canUpgrade: false,
-      lockedReasonFa: `برای ارتقا به سطح ${nextLv}، نیازمند دکترین «فرماندهی فضایی» سطح ${reqDoc} هستید.`,
+      lockedReasonFa: `برای ارتقا به سطح ${nextLv}، نیازمند «فناوری فضایی و ماهواره‌ای» سطح ${reqDoc} هستید.`,
     };
   }
   if (country.oilReserve < fuelCost) {
@@ -396,12 +433,12 @@ export function getGlobalSpotPrices(market: WorldMarket): {
   uraniumBuy20B: number;
 } {
   const oilUnit = market.oilPriceUsd / 82;
-  const buyOil = Math.max(18, Math.round(28 * oilUnit));
-  const sellOil = Math.max(8, Math.round(12 * oilUnit));
-  const buyGas = Math.max(15, Math.round(22 * (market.gasPriceIndex / 100)));
-  const sellGas = Math.max(7, Math.round(10 * (market.gasPriceIndex / 100)));
-  const buyFood = Math.max(14, Math.round(20 * (market.foodPriceIndex / 100)));
-  const sellFood = Math.max(7, Math.round(9 * (market.foodPriceIndex / 100)));
+  const buyOil = Math.max(18, Math.round(25 * oilUnit));
+  const sellOil = Math.max(11, Math.round(16 * oilUnit));
+  const buyGas = Math.max(14, Math.round(20 * (market.gasPriceIndex / 100)));
+  const sellGas = Math.max(9, Math.round(13 * (market.gasPriceIndex / 100)));
+  const buyFood = Math.max(13, Math.round(18 * (market.foodPriceIndex / 100)));
+  const sellFood = Math.max(8, Math.round(12 * (market.foodPriceIndex / 100)));
   return {
     oilBuy50B: buyOil,
     oilSell50B: sellOil,
@@ -409,9 +446,9 @@ export function getGlobalSpotPrices(market: WorldMarket): {
     gasSell50B: sellGas,
     foodBuy50B: buyFood,
     foodSell50B: sellFood,
-    waterBuy50B: 17,
-    waterSell50B: 8,
-    uraniumBuy20B: 34,
+    waterBuy50B: 16,
+    waterSell50B: 10,
+    uraniumBuy20B: 32,
   };
 }
 
@@ -420,6 +457,10 @@ export interface EconomyProjection {
   grossGdpIncomeB: number;
   empireBonusIncomeB: number;
   energyExportRevenueB: number;
+  spaceRevenueB: number;
+  tradeTreatyIncomeB: number;
+  policyBonusB: number;
+  coalitionBonusB: number;
   infraUpkeepB: number;
   militaryUpkeepB: number;
   overextensionPenaltyB: number;
@@ -436,7 +477,8 @@ export function computeEconomyProjection(
   country: CountryState,
   market: WorldMarket,
   chokepoints: Record<ChokepointId, ChokepointState>,
-  minorNations: Record<string, MinorNationState> = {}
+  minorNations: Record<string, MinorNationState> = {},
+  coalitions?: Record<string, Coalition>
 ): EconomyProjection {
   let empireGdpBonus = 0;
   let empireOil = 0;
@@ -447,17 +489,18 @@ export function computeEconomyProjection(
   let protectoratesCount = 0;
 
   for (const m of Object.values(minorNations)) {
+    const devMult = 1 + (m.developmentLevel || 0) * 0.35;
     if (m.conqueredBy === country.id) {
       territoriesAnnexed += 1;
-      empireGdpBonus += Math.round(m.gdpB * 0.036);
-      empireOil += m.oilBonus;
-      empireGas += m.gasBonus;
-      empireFood += m.foodBonus;
-      empireWater += m.waterBonus || 4;
+      empireGdpBonus += Math.round(m.gdpB * 0.042 * devMult);
+      empireOil += Math.round(m.oilBonus * devMult);
+      empireGas += Math.round(m.gasBonus * devMult);
+      empireFood += Math.round(m.foodBonus * devMult);
+      empireWater += Math.round((m.waterBonus || 4) * devMult);
     } else if (m.alignedWith === country.id) {
       protectoratesCount += 1;
-      empireGdpBonus += Math.round(m.gdpB * 0.015);
-      empireOil += Math.round(m.oilBonus * 0.2);
+      empireGdpBonus += Math.round(m.gdpB * 0.02 * devMult);
+      empireOil += Math.round(m.oilBonus * 0.25 * devMult);
     }
   }
 
@@ -472,11 +515,13 @@ export function computeEconomyProjection(
     return sum + (spec ? spec.oilUsePerRound * qty : 0);
   }, 0);
 
+  const gnssLv = getConstellationLevel(country, 'GNSS_NAVI');
+  const fuelSavingMult = Math.max(0.55, 1 - gnssLv * 0.15);
   const territoryScale = Math.max(0.35, country.integrityPct / 100);
   const devastationEconFactor = Math.max(0.3, 1 - country.devastation * 0.007);
 
   const oilProd = Math.round((country.oilProduction + refineryBoost) * territoryScale) + empireOil;
-  const oilCons = country.oilConsumption + Math.round(weaponOilUse * 0.85);
+  const oilCons = country.oilConsumption + Math.round(weaponOilUse * 0.85 * fuelSavingMult);
   const netOil = oilProd - oilCons;
 
   const hasCleanNuclearPower = country.upgrades.NUCLEAR >= 3 || country.infrastructure.NUCLEAR_FACILITY >= 3;
@@ -493,23 +538,29 @@ export function computeEconomyProjection(
   const netWater = waterProd - (country.waterConsumption || 50);
 
   const gridFactor = Math.max(0.34, country.powerGrid / 100);
-  const approvalFactor = country.approval < 35 ? 0.62 : country.approval > 75 ? 1.06 : 0.94;
+  const approvalFactor = country.approval < 35 ? 0.62 : country.approval > 75 ? 1.08 : 0.96;
   const satcomLv = getConstellationLevel(country, 'SATCOM_EW');
   const econSovLv = country.upgrades.ECONOMIC_SOVEREIGNTY || 0;
+  const spaceRevenueB = satcomLv * 16;
 
   const doctrineIncomeBonus =
-    country.upgrades.INDUSTRY * 11 +
-    econSovLv * 10 +
-    (country.infrastructure.SCIENCE_ACADEMY || 0) * 3 +
-    satcomLv * 9;
+    country.upgrades.INDUSTRY * 12 +
+    econSovLv * 11 +
+    (country.infrastructure.SCIENCE_ACADEMY || 0) * 3.5;
 
-  // Tightened Realistic Macro-Economy (v6.0 Item #5: No more easy cash!)
+  const industrialPolicyMult = country.economicPolicy === 'INDUSTRIAL_SURGE' ? 1.22 : 1;
+
   const grossGdpIncomeB = Math.round(
-    (country.gdpB * 0.044 * territoryScale + country.infrastructure.ARMS_FACTORY * 5 + doctrineIncomeBonus) *
+    (country.gdpB * 0.046 * territoryScale + country.infrastructure.ARMS_FACTORY * 5 + doctrineIncomeBonus) *
       gridFactor *
       approvalFactor *
-      devastationEconFactor
+      devastationEconFactor *
+      industrialPolicyMult
   );
+
+  const coal = country.coalitionId ? coalitions?.[country.coalitionId] : null;
+  const coalitionBonusB = coal?.doctrine === 'ECONOMIC_BLOC' ? 12 : 0;
+  const tradeTreatyIncomeB = Math.min(40, (country.economicTreaties?.length || 0) * 10);
 
   const oilPriceFactor = market.oilPriceUsd / 82;
   let chokepointExportMultiplier = country.maritimeBlockaded ? 0.52 : 1;
@@ -523,38 +574,49 @@ export function computeEconomyProjection(
 
   let energyExportRevenueB = 0;
   if (netOil > 0 && country.autoSellSurplus) {
-    energyExportRevenueB += Math.round(netOil * 0.22 * oilPriceFactor * chokepointExportMultiplier);
+    energyExportRevenueB += Math.round(netOil * 0.27 * oilPriceFactor * chokepointExportMultiplier);
   }
   if (netGas > 0 && country.autoSellSurplus) {
-    energyExportRevenueB += Math.round(netGas * 0.11 * (market.gasPriceIndex / 100) * chokepointExportMultiplier);
+    energyExportRevenueB += Math.round(netGas * 0.14 * (market.gasPriceIndex / 100) * chokepointExportMultiplier);
   }
-  if (country.id === 'EG' && chokepoints.SUEZ.status === 'OPEN') energyExportRevenueB += 10;
-  if (country.id === 'TR' && chokepoints.BOSPHORUS.status === 'OPEN') energyExportRevenueB += 8;
+  if (coal?.doctrine === 'ENERGY_CARTEL') {
+    energyExportRevenueB = Math.round(energyExportRevenueB * 1.2);
+  }
+  if (country.id === 'EG' && chokepoints.SUEZ.status === 'OPEN') energyExportRevenueB += 12;
+  if (country.id === 'TR' && chokepoints.BOSPHORUS.status === 'OPEN') energyExportRevenueB += 10;
 
-  // National Infrastructure Maintenance Cost (prevents infinite free snowballs)
+  let policyBonusB = 0;
+  if (country.economicPolicy === 'EXPORT_BLITZ' && !country.maritimeBlockaded && country.powerGrid >= 75) {
+    const partnerCount = country.allies.length + (country.economicTreaties?.length || 0);
+    policyBonusB = Math.round(energyExportRevenueB * 0.35) + partnerCount * 4;
+  } else if (country.economicPolicy === 'AUSTERITY_SAVINGS') {
+    policyBonusB = 10;
+  }
+
   const totalInfraCount = Object.values(country.infrastructure).reduce((s, v) => s + (v || 0), 0);
   const infraDiscount = country.upgrades.INDUSTRY >= 10 ? 0.7 : 1;
-  const infraUpkeepB = Math.round(Math.max(0, totalInfraCount - 14) * 1.45 * infraDiscount);
+  const austerityFactor = country.economicPolicy === 'AUSTERITY_SAVINGS' ? 0.7 : 1;
+  const infraUpkeepB = Math.round(Math.max(0, totalInfraCount - 16) * 1.25 * infraDiscount * austerityFactor);
 
-  // Realistic Progressive Military Maintenance
   const baseUnitsUpkeep = Object.entries(country.weapons).reduce((acc, [wId, qty]) => {
     const spec = WEAPONS_CATALOG[wId];
-    return acc + (spec ? spec.unitCostB * 0.095 * qty : 0);
-  }, 6);
-  const largeArmySurcharge = totalUnits > 22 ? Math.pow(totalUnits - 22, 1.38) * 2.6 : 0;
-  const militaryUpkeepB = Math.round(baseUnitsUpkeep + largeArmySurcharge);
+    return acc + (spec ? spec.unitCostB * 0.082 * qty : 0);
+  }, 5);
+  const largeArmySurcharge = totalUnits > 24 ? Math.pow(totalUnits - 24, 1.32) * 2.2 : 0;
+  const militaryUpkeepB = Math.round((baseUnitsUpkeep + largeArmySurcharge) * austerityFactor);
 
   const overextensionPenaltyB =
-    (territoriesAnnexed > 2 ? (territoriesAnnexed - 2) * 16 : 0) +
-    (country.treasuryB > 550 ? Math.round((country.treasuryB - 550) * 0.06) : 0);
+    (territoriesAnnexed > 3 ? (territoriesAnnexed - 3) * 14 : 0) +
+    (country.treasuryB > 750 ? Math.round((country.treasuryB - 750) * 0.05) : 0);
 
   const rawSanctionCount = country.sanctionedBy.length;
   const econSovShield = Math.min(0.85, econSovLv * 0.09);
+  const coalSanctionShield = coal?.doctrine === 'ECONOMIC_BLOC' ? 0.2 : 0;
   const selfReliance = Math.min(
-    0.88,
-    econSovShield + country.allies.length * 0.09 + (country.upgrades.INDUSTRY >= 7 ? 0.14 : 0)
+    0.9,
+    econSovShield + coalSanctionShield + country.allies.length * 0.08 + (country.upgrades.INDUSTRY >= 7 ? 0.14 : 0)
   );
-  const sanctionRate = Math.min(0.48, rawSanctionCount * 0.1 * (1 - selfReliance));
+  const sanctionRate = Math.min(0.45, rawSanctionCount * 0.095 * (1 - selfReliance));
   const sanctionPenaltyB = Math.round(
     (grossGdpIncomeB + empireGdpBonus + Math.max(0, energyExportRevenueB)) * sanctionRate
   );
@@ -562,7 +624,11 @@ export function computeEconomyProjection(
   const netIncomeB =
     grossGdpIncomeB +
     empireGdpBonus +
-    energyExportRevenueB -
+    energyExportRevenueB +
+    spaceRevenueB +
+    tradeTreatyIncomeB +
+    policyBonusB +
+    coalitionBonusB -
     infraUpkeepB -
     militaryUpkeepB -
     overextensionPenaltyB -
@@ -573,6 +639,10 @@ export function computeEconomyProjection(
     grossGdpIncomeB,
     empireBonusIncomeB: empireGdpBonus,
     energyExportRevenueB,
+    spaceRevenueB,
+    tradeTreatyIncomeB,
+    policyBonusB,
+    coalitionBonusB,
     infraUpkeepB,
     militaryUpkeepB,
     overextensionPenaltyB,
@@ -598,7 +668,8 @@ export interface OpChanceBreakdown {
 export function canReachByLandOrSea(
   attacker: CountryState,
   targetCoords: [number, number],
-  minorNations: Record<string, MinorNationState> = {}
+  minorNations: Record<string, MinorNationState> = {},
+  countries?: Record<CountryId, CountryState>
 ): { reachable: boolean; isCloseBorder: boolean; viaSeaOrBase: boolean } {
   const directDist = Math.hypot(
     attacker.coordinates[0] - targetCoords[0],
@@ -615,6 +686,20 @@ export function canReachByLandOrSea(
       }
     }
   }
+  if (countries) {
+    for (const other of Object.values(countries)) {
+      if (
+        other.id !== attacker.id &&
+        !other.isEliminated &&
+        other.airspaceOpenTo?.includes(attacker.id)
+      ) {
+        const d = Math.hypot(other.coordinates[0] - targetCoords[0], other.coordinates[1] - targetCoords[1]);
+        if (d <= 26) {
+          return { reachable: true, isCloseBorder: false, viaSeaOrBase: true };
+        }
+      }
+    }
+  }
   const atkMil = computeCountryMilitary(attacker);
   if (attacker.upgrades.NAVAL_POWER >= 5 || atkMil.carrierUnits >= 1) {
     return { reachable: true, isCloseBorder: false, viaSeaOrBase: true };
@@ -627,7 +712,8 @@ export function evaluateMilitaryOpDetails(
   defender: CountryState,
   opType: MilitaryOpType,
   currentRound = 1,
-  minorNations: Record<string, MinorNationState> = {}
+  minorNations: Record<string, MinorNationState> = {},
+  countries?: Record<CountryId, CountryState>
 ): OpChanceBreakdown {
   const atk = computeCountryMilitary(attacker);
   const def = computeCountryMilitary(defender);
@@ -637,7 +723,7 @@ export function evaluateMilitaryOpDetails(
   const reconSatLv = getConstellationLevel(attacker, 'RECON_OPTICAL');
   const defSbirsLv = getConstellationLevel(defender, 'SBIRS_SHIELD');
   const defSatcomLv = getConstellationLevel(defender, 'SATCOM_EW');
-  const fuelDiscountMult = Math.max(0.7, 1 - gnssLv * 0.1);
+  const fuelDiscountMult = Math.max(0.55, 1 - gnssLv * 0.15);
   const calcFuel = (base: number) => Math.max(2, Math.round(base * fuelDiscountMult));
 
   if (opType === 'LIBERATION_COUNTEROFFENSIVE') {
@@ -657,9 +743,9 @@ export function evaluateMilitaryOpDetails(
 
   const intel = attacker.knownIntel[defender.id];
   const intelAge = intel ? Math.max(0, currentRound - intel.round) : 99;
-  const satBonus = reconSatLv * 7 + gnssLv * 6;
+  const satBonus = reconSatLv * 9 + gnssLv * 8;
   const reconBonus = (intelAge <= 2 ? 12 : intelAge <= 5 ? 6 : 0) + satBonus;
-  if (reconBonus > 0) factorsFa.push(`+${reconBonus}٪ اشراف اپتیکال و ناوبری مداری`);
+  if (reconBonus > 0) factorsFa.push(`+${reconBonus}٪ دقت ماهواره‌های جاسوسی و ناوبری`);
 
   if (opType === 'ASAT_STRIKE') {
     const fuelCost = calcFuel(8);
@@ -758,10 +844,10 @@ export function evaluateMilitaryOpDetails(
     }
     const hyperBonus = Math.min(24, atk.hypersonicUnits * 8);
     if (hyperBonus > 0) factorsFa.push(`+${hyperBonus}٪ عبور موشک‌های هایپرسونیک از پدافند`);
-    const droneSwarmBonus = Math.max(0, Math.min(18, atk.droneCount * 3.5) - defSatcomLv * 4);
+    const droneSwarmBonus = Math.max(0, Math.min(18, atk.droneCount * 3.5) - defSatcomLv * 7);
     if (droneSwarmBonus > 0) factorsFa.push(`+${Math.round(droneSwarmBonus)}٪ اشباع پهپادی`);
-    const abmPenalty = Math.min(24, def.antiBallisticUnits * 3.5 + defSbirsLv * 5);
-    if (abmPenalty > 0) factorsFa.push(`-${Math.round(abmPenalty)}٪ سپر ضدبالستیک و هشدار مداری هدف`);
+    const abmPenalty = Math.min(30, def.antiBallisticUnits * 3.5 + defSbirsLv * 8);
+    if (abmPenalty > 0) factorsFa.push(`-${Math.round(abmPenalty)}٪ سپر ضدبالستیک و ماهواره مداری هدف`);
 
     const raw =
       50 +
@@ -821,7 +907,7 @@ export function evaluateMilitaryOpDetails(
         factorsFa: ['فاقد لشکر زرهی'],
       };
     }
-    const reach = canReachByLandOrSea(attacker, defender.coordinates, minorNations);
+    const reach = canReachByLandOrSea(attacker, defender.coordinates, minorNations, countries);
     if (!reach.reachable) {
       return {
         winPct: 0,
@@ -913,7 +999,7 @@ export function evaluateCovertOpDetails(
     const raw =
       66 +
       attacker.upgrades.INTELLIGENCE * 4.5 +
-      reconSatLv * 8 +
+      reconSatLv * 9 +
       (attacker.upgrades.SPACE_ORBITAL || 0) * 3 -
       defender.upgrades.AIR_DEFENSE * 2.2 -
       alertPenalty * 0.4;
@@ -921,7 +1007,7 @@ export function evaluateCovertOpDetails(
       45,
       Math.max(5, Math.round(12 + defender.upgrades.CYBER_AI * 3 - attacker.upgrades.INTELLIGENCE * 2))
     );
-    factorsFa.push(`+${attacker.upgrades.INTELLIGENCE * 4 + reconSatLv * 8}٪ اشراف اطلاعاتی و اپتیکال`);
+    factorsFa.push(`+${attacker.upgrades.INTELLIGENCE * 4 + reconSatLv * 9}٪ اشراف اطلاعاتی و ماهواره رصد`);
     return {
       winPct: Math.min(96, Math.max(35, Math.round(raw))),
       tracePct,
@@ -937,14 +1023,14 @@ export function evaluateCovertOpDetails(
       attacker.cyberShield * 0.5 +
       attacker.upgrades.CYBER_AI * 8.5 +
       attacker.infrastructure.CYBER_HQ * 3 +
-      atkSatcomLv * 6;
+      atkSatcomLv * 9;
     const defCyber =
       defender.cyberShield * 0.5 +
       defender.upgrades.CYBER_AI * 7.5 +
       defender.infrastructure.CYBER_HQ * 2.8 +
-      defSatcomLv * 6;
+      defSatcomLv * 9;
     const diff = Math.round((myCyber - defCyber) * 0.85);
-    factorsFa.push(`${diff >= 0 ? `+${diff}` : diff}٪ توازن قدرت سایبری و مداری`);
+    factorsFa.push(`${diff >= 0 ? `+${diff}` : diff}٪ توازن قدرت سایبری و ماهواره‌ای`);
 
     const difficultyMod = covertType === 'STUXNET_SABOTAGE' ? -6 : 0;
     const winPct = Math.min(
@@ -1012,7 +1098,8 @@ export function evaluateFalseFlagSabotageChance(
   actor: CountryState,
   target: CountryState,
   third: CountryState,
-  currentRound: number
+  currentRound: number,
+  scenario: FalseFlagScenario = 'BORDER_INCIDENT'
 ): {
   winPct: number;
   exposureRiskPct: number;
@@ -1023,31 +1110,33 @@ export function evaluateFalseFlagSabotageChance(
   errorFa: string | null;
   factorsFa: string[];
 } {
-  const costB = 32;
+  const costB = scenario === 'EMBASSY_ESPIONAGE' ? 30 : scenario === 'CYBER_ATTRIBUTION' ? 28 : 32;
   const currentPairRel = target.relations[third.id] ?? 0;
   const pairKey = [target.id, third.id].sort().join('-');
   const cooldownUntil = actor.sabotageCooldowns?.[pairKey] || 0;
   const maxCovert = getMaxCovertOrdersPerRound(actor);
 
   const factorsFa: string[] = [];
-  const myIntel = actor.intelLevel * 4 + actor.upgrades.INTELLIGENCE * 8 + actor.upgrades.CYBER_AI * 3;
+  const cyberWeight = scenario === 'CYBER_ATTRIBUTION' ? 6.5 : 3;
+  const intelWeight = scenario === 'CYBER_ATTRIBUTION' ? 5.5 : 8;
+  const myIntel = actor.intelLevel * 4 + actor.upgrades.INTELLIGENCE * intelWeight + actor.upgrades.CYBER_AI * cyberWeight;
   const pairCounterIntel =
     Math.max(target.intelLevel, third.intelLevel) * 3.8 +
     Math.max(target.upgrades.INTELLIGENCE, third.upgrades.INTELLIGENCE) * 7.2;
 
   const intelEdge = Math.round((myIntel - pairCounterIntel) * 0.75);
-  factorsFa.push(`${intelEdge >= 0 ? `+${intelEdge}` : intelEdge}٪ برتری سرویس اطلاعاتی بر ضدجاسوسی دو کشور`);
+  factorsFa.push(`${intelEdge >= 0 ? `+${intelEdge}` : intelEdge}٪ برتری سرویس اطلاعاتی و سایبری`);
 
-  // Historic allies (+75) are much harder to fool than suspicious neutrals (+10)
+  const allyResistanceBase = scenario === 'EMBASSY_ESPIONAGE' ? 14 : 24;
   const trustResistance =
     target.allies.includes(third.id)
-      ? 24
+      ? allyResistanceBase
       : currentPairRel >= 60
-      ? 16
+      ? 14
       : currentPairRel >= 25
-      ? 8
+      ? 7
       : currentPairRel <= -25
-      ? -10
+      ? -12
       : 0;
   if (trustResistance > 0) {
     factorsFa.push(`-${trustResistance}٪ اعتماد عمیق و کانال امنیتی مشترک بین دو کشور`);
@@ -1055,12 +1144,28 @@ export function evaluateFalseFlagSabotageChance(
     factorsFa.push(`+${Math.abs(trustResistance)}٪ بی‌اعتمادی و تنش قبلی بین دو کشور`);
   }
 
-  const winPct = Math.min(82, Math.max(14, Math.round(46 + intelEdge - trustResistance)));
+  const scenarioWinBonus = scenario === 'CYBER_ATTRIBUTION' ? 4 : scenario === 'EMBASSY_ESPIONAGE' ? 2 : 0;
+  const winPct = Math.min(86, Math.max(16, Math.round(48 + intelEdge - trustResistance + scenarioWinBonus)));
   const exposureRiskPct = Math.min(
-    84,
-    Math.max(12, Math.round(36 + (pairCounterIntel - myIntel) * 0.65 + (target.allies.includes(third.id) ? 12 : 0)))
+    82,
+    Math.max(
+      10,
+      Math.round(
+        32 +
+          (pairCounterIntel - myIntel) * 0.62 +
+          (target.allies.includes(third.id) ? 10 : 0) -
+          (scenario === 'CYBER_ATTRIBUTION' ? 4 : 0)
+      )
+    )
   );
-  const expectedRelDrop = target.allies.includes(third.id) ? 26 : 34;
+  const expectedRelDrop =
+    scenario === 'BORDER_INCIDENT'
+      ? target.allies.includes(third.id)
+        ? 30
+        : 38
+      : target.allies.includes(third.id)
+      ? 26
+      : 32;
 
   let errorFa: string | null = null;
   if (target.id === third.id || target.id === actor.id || third.id === actor.id) {
@@ -1257,6 +1362,51 @@ export function evaluateStrategicRequestChance(
     }
   }
 
+  if (kind === 'OIL_PRODUCTION_PACT') {
+    if (target.oilProduction < 65) {
+      return {
+        acceptPct: 0,
+        canSend: false,
+        errorFa: `${target.nameFa} تولیدکننده عمده نفت برای توافق سهمیه اوپک نیست.`,
+        factorsFa: [],
+      };
+    }
+    score += 6;
+  }
+
+  if (kind === 'INTELLIGENCE_SHARING') {
+    const sharedRival = target.rivals.some((r) => actor.rivals.includes(r));
+    if (sharedRival) {
+      score += 18;
+      factorsFa.push('+۱۸٪ رقیب امنیتی مشترک');
+    }
+  }
+
+  if (kind === 'MILITARY_TRANSIT_RIGHTS') {
+    if (target.airspaceOpenTo?.includes(actor.id)) {
+      return {
+        acceptPct: 0,
+        canSend: false,
+        errorFa: `حریم هوایی و گذرگاه ${target.nameFa} هم‌اکنون به روی شما باز است.`,
+        factorsFa: [],
+      };
+    }
+    score -= 4;
+  }
+
+  if (kind === 'UN_VETO_PLEDGE') {
+    if (!target.isUNVetoMember) {
+      return {
+        acceptPct: 0,
+        canSend: false,
+        errorFa: `${target.nameFa} عضو دائم شورای امنیت با حق وتو نیست.`,
+        factorsFa: [],
+      };
+    }
+    score -= 8;
+    factorsFa.push('-۸٪ حساسیت تعهد دیپلماتیک وتو در شورای امنیت');
+  }
+
   const acceptPct = Math.min(93, Math.max(4, Math.round(score)));
   return { acceptPct, canSend: true, errorFa: null, factorsFa };
 }
@@ -1278,6 +1428,24 @@ export function evaluateMinorOpDetails(
     protector && protector.id !== attacker.id ? computeCountryMilitary(protector).defenseScore * 0.35 : 0;
   const effectiveGarrison = minor.garrisonPower + protectorBonus;
 
+  if (minor.conqueredBy === attacker.id) {
+    return {
+      winPct: 0,
+      canExecute: false,
+      errorFa: 'این سرزمین هم‌اکنون تحت حاکمیت کامل شماست.',
+      expectedProgressPct: 0,
+    };
+  }
+  if (minor.conqueredBy && attacker.allies.includes(minor.conqueredBy)) {
+    const ownerName = countries?.[minor.conqueredBy]?.nameFa || 'متحد شما';
+    return {
+      winPct: 0,
+      canExecute: false,
+      errorFa: `این سرزمین ضمیمه خاک متحد رسمی شما (${ownerName}) است.`,
+      expectedProgressPct: 0,
+    };
+  }
+
   if (opType === 'CONQUER_ANNEX') {
     if (mil.armorCount < 1) {
       return {
@@ -1287,7 +1455,7 @@ export function evaluateMinorOpDetails(
         expectedProgressPct: 0,
       };
     }
-    const reach = canReachByLandOrSea(attacker, minor.coordinates, allMinors || {});
+    const reach = canReachByLandOrSea(attacker, minor.coordinates, allMinors || {}, countries);
     if (!reach.reachable) {
       return {
         winPct: 0,
@@ -1306,6 +1474,15 @@ export function evaluateMinorOpDetails(
       canExecute: attacker.oilReserve >= 12,
       errorFa: attacker.oilReserve < 12 ? 'کمبود ۱۲ واحد سوخت نفت!' : null,
       expectedProgressPct,
+    };
+  }
+
+  if (minor.alignedWith === attacker.id) {
+    return {
+      winPct: 0,
+      canExecute: false,
+      errorFa: 'دولت این کشور هم‌اکنون هم‌پیمان رسمی شماست و نیازی به کودتا نیست.',
+      expectedProgressPct: 0,
     };
   }
 
@@ -1446,6 +1623,83 @@ export function getSmartCabinetAdvice(room: GameRoomState, countryId: CountryId)
   }
 
   return suggestions.slice(0, 3);
+}
+
+/**
+ * Deterministic, supply-demand + chokepoint + OPEC + tension equilibrium oil price engine.
+ * Keeps oil price realistic and prevents infinite drift when straits toggle open/closed.
+ */
+export function recomputeGlobalOilEquilibrium(
+  room: GameRoomState,
+  opts?: { immediateReaction?: boolean; reasonFa?: string }
+): number {
+  let totalSupply = 0;
+  let totalDemand = 0;
+
+  for (const c of Object.values(room.countries)) {
+    if (c.isEliminated) continue;
+    const territoryScale = Math.max(0.35, c.integrityPct / 100);
+    const devPenalty = Math.max(0.45, 1 - c.devastation * 0.005);
+    const sanctionDrag = Math.max(0.65, 1 - c.sanctionedBy.length * 0.05);
+    const gnssLv = getConstellationLevel(c, 'GNSS_NAVI');
+    const fuelSavingMult = Math.max(0.55, 1 - gnssLv * 0.15);
+
+    const weaponUse = Object.entries(c.weapons).reduce((sum, [wId, qty]) => {
+      const spec = WEAPONS_CATALOG[wId];
+      return sum + (spec ? spec.oilUsePerRound * qty : 0);
+    }, 0);
+
+    totalSupply += (c.oilProduction + c.infrastructure.REFINERY * 10) * territoryScale * devPenalty * sanctionDrag;
+    totalDemand += c.oilConsumption + weaponUse * 0.85 * fuelSavingMult;
+  }
+
+  for (const m of Object.values(room.minorNations)) {
+    if (m.conqueredBy || m.alignedWith) {
+      totalSupply += m.oilBonus * (1 + (m.developmentLevel || 0) * 0.35);
+    }
+  }
+
+  const ratio = totalDemand / Math.max(120, totalSupply);
+  let targetOilPrice = 76 + (ratio - 1) * 52;
+
+  const blockedNames: string[] = [];
+  for (const cp of Object.values(room.chokepoints)) {
+    if (cp.status === 'BLOCKADED') {
+      const add = cp.id === 'HORMUZ' ? 38 : cp.id === 'MALACCA' ? 24 : cp.id === 'SUEZ' ? 20 : 12;
+      targetOilPrice += add;
+      blockedNames.push(cp.nameFa);
+    } else if (cp.status === 'RESTRICTED') {
+      const add = cp.id === 'HORMUZ' ? 12 : cp.id === 'MALACCA' ? 9 : cp.id === 'SUEZ' ? 8 : 5;
+      targetOilPrice += add;
+    }
+  }
+
+  const opecMod = room.market.opecSupplyModifierUsd || 0;
+  targetOilPrice += opecMod;
+  targetOilPrice += Math.max(-4, (room.market.globalTension - 20) * 0.28);
+
+  const prev = room.market.oilPriceUsd;
+  room.market.prevOilPriceUsd = prev;
+  const blendWeight = opts?.immediateReaction ? 0.65 : 0.52;
+  const nextPrice = Math.min(225, Math.max(48, Math.round(prev * (1 - blendWeight) + targetOilPrice * blendWeight)));
+  room.market.oilPriceUsd = nextPrice;
+  room.market.gasPriceIndex = Math.min(245, Math.max(70, Math.round(85 + (nextPrice - 72) * 0.9)));
+
+  if (opts?.reasonFa) {
+    room.market.oilTrendReasonFa = opts.reasonFa;
+  } else if (blockedNames.length > 0) {
+    room.market.oilTrendReasonFa = `انسداد ${blockedNames.join(' و ')} و ریسک انتقال انرژی`;
+  } else if (opecMod >= 8) {
+    room.market.oilTrendReasonFa = 'کاهش عرضه اوپک‌پلاس و رشد تقاضای فصلی';
+  } else if (opecMod <= -8) {
+    room.market.oilTrendReasonFa = 'افزایش سقف تولید اوپک و آرامش مسیرهای دریایی';
+  } else if (room.market.globalTension >= 55) {
+    room.market.oilTrendReasonFa = 'تنش ژئوپولیتیک و تقاضای جنگی بازارهای جهانی';
+  } else {
+    room.market.oilTrendReasonFa = 'تعادل عرضه و تقاضای جهانی انرژی';
+  }
+
+  return nextPrice;
 }
 
 export function getIndigenousOrAllyWeaponCost(

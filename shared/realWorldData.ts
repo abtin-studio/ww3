@@ -29,43 +29,43 @@ export const ALL_COUNTRY_IDS: CountryId[] = [
 export const SPACE_CONSTELLATIONS_CATALOG: Record<SpaceConstellationId, SpaceConstellationSpec> = {
   RECON_OPTICAL: {
     id: 'RECON_OPTICAL',
-    nameFa: 'منظومه جاسوسی اپتیکال و رادار مداری (Keyhole / SAR)',
+    nameFa: 'ماهواره جاسوسی و رصد زنده',
     icon: '🔭',
-    baseCostB: 38,
+    baseCostB: 34,
     maxLevel: 3,
-    minSpaceDoctrineByLevel: [0, 0, 3, 6],
-    roleTagFa: 'اشراف خودکار بدون مصرف سهمیه',
-    perLevelBonusFa: 'هر ماه رصد خودکار ۱ رقیب بزرگ بدون هزینه + ۷٪ دقت عملیات نظامی و جاسوسی در هر سطح',
+    minSpaceDoctrineByLevel: [0, 0, 2, 5],
+    roleTagFa: 'کشف خودکار اطلاعات و +۹٪ دقت حمله',
+    perLevelBonusFa: 'در هر سطح: رصد زنده و خودکار ۲ کشور رقیب در هر ماه (و بلافاصله پس از پرتاب!) + ۹٪ دقت عملیات نظامی و مخفی',
   },
   GNSS_NAVI: {
     id: 'GNSS_NAVI',
-    nameFa: 'منظومه ناوبری نظامی مستقل (GPS / GLONASS / BeiDou)',
+    nameFa: 'ماهواره ناوبری و نقطه‌زنی',
     icon: '🧭',
-    baseCostB: 36,
+    baseCostB: 32,
     maxLevel: 3,
-    minSpaceDoctrineByLevel: [0, 0, 3, 6],
-    roleTagFa: 'نقطه‌زنی موشکی و صرفه‌جویی سوخت',
-    perLevelBonusFa: '+۶٪ شانس اصابت موشکی/هوایی و -۱۰٪ مصرف سوخت عملیات نظامی در هر سطح (تا -۳۰٪ سوخت!)',
+    minSpaceDoctrineByLevel: [0, 0, 2, 5],
+    roleTagFa: 'قدرت آتش و -۱۵٪ مصرف سوخت',
+    perLevelBonusFa: 'در هر سطح: +۸٪ شانس پیروزی موشکی/هوایی/زمینی و -۱۵٪ کاهش مصرف سوخت ارتش و عملیات‌ها (تا -۴۵٪!)',
   },
   SBIRS_SHIELD: {
     id: 'SBIRS_SHIELD',
-    nameFa: 'منظومه هشدار سریع فروسرخ فضایی (SBIRS / سپر مداری)',
+    nameFa: 'ماهواره سپر موشکی',
     icon: '🛡️',
-    baseCostB: 42,
+    baseCostB: 36,
     maxLevel: 3,
-    minSpaceDoctrineByLevel: [0, 0, 3, 6],
-    roleTagFa: 'ضدبالستیک و مصونیت رادار در هک',
-    perLevelBonusFa: '+۷٪ رهگیری ضدبالستیک و کلاهک اتمی در هر سطح + جلوگیری از کور شدن کامل رادار هنگام هک سایبری!',
+    minSpaceDoctrineByLevel: [0, 0, 2, 5],
+    roleTagFa: '+۱۰٪ رهگیری و محافظت کامل رادار',
+    perLevelBonusFa: 'در هر سطح: +۱۰٪ نرخ رهگیری موشک و کلاهک اتمی + فعال ماندن آژیر هشدار حتی هنگام هک سایبری رادار',
   },
   SATCOM_EW: {
     id: 'SATCOM_EW',
-    nameFa: 'منظومه اینترنت ماهواره‌ای امن و جنگ الکترونیک (Starshield)',
+    nameFa: 'ماهواره ارتباطی و اخلالگر',
     icon: '📡',
-    baseCostB: 34,
+    baseCostB: 32,
     maxLevel: 3,
-    minSpaceDoctrineByLevel: [0, 0, 3, 6],
-    roleTagFa: 'درآمد ارتباطی و اخلالگر پهپاد',
-    perLevelBonusFa: '+$9B درآمد ارزی ماهانه + ۶٪ سپر سایبری و اختلال در امواج پهپادی دشمن در هر سطح',
+    minSpaceDoctrineByLevel: [0, 0, 2, 5],
+    roleTagFa: '+$16B درآمد ماهانه و ضدپهپاد',
+    perLevelBonusFa: 'در هر سطح: +$16B درآمد ارزی مستقیم در ماه + ۹٪ سپر سایبری و اخلال در پهپادهای مهاجم',
   },
 };
 
@@ -184,15 +184,15 @@ export const UPGRADE_TRACKS: Record<UpgradeTrack, UpgradeTrackSpec> = {
   },
   SPACE_ORBITAL: {
     id: 'SPACE_ORBITAL',
-    nameFa: 'فرماندهی فضایی، منظومه‌های مداری و جنگ ستارگان',
+    nameFa: 'فناوری فضایی و ماهواره‌ای',
     icon: '🛰️',
-    baseCostB: 42,
+    baseCostB: 38,
     maxLevel: 10,
-    perLevelBonusFa: '+۶٪ توان جنگ مداری و ASAT + بازگشایی سطوح پیشرفته منظومه‌های فضایی',
-    milestonesFa: 'سطح ۳: ارتقای منظومه‌های ماهواره‌ای به سطح ۲ | سطح ۶: منظومه‌های سطح ۳ | سطح ۱۰: سپر رهگیری مداری (+۱۲٪)',
+    perLevelBonusFa: '+۶٪ توان جنگ مداری و ASAT + بازگشایی سطوح پیشرفته ماهواره‌ها',
+    milestonesFa: 'سطح ۲: ارتقای ماهواره‌ها به سطح ۲ | سطح ۵: ماهواره‌های سطح ۳ | سطح ۱۰: سپر رهگیری مداری (+۱۲٪)',
     milestoneBadges: [
-      { level: 3, labelFa: 'مجوز منظومه‌های ماهواره‌ای سطح ۲' },
-      { level: 6, labelFa: 'مجوز منظومه‌های ماهواره‌ای سطح ۳' },
+      { level: 2, labelFa: 'مجوز ماهواره‌های سطح ۲' },
+      { level: 5, labelFa: 'مجوز ماهواره‌های سطح ۳' },
       { level: 10, labelFa: 'فرماندهی مداری و رهگیر فضایی' },
     ],
   },
@@ -1205,6 +1205,7 @@ export function createInitialCoalitions(): Record<string, Coalition> {
       members: ['US', 'GB', 'FR', 'DE', 'CA', 'TR'],
       invited: [],
       createdRound: 1,
+      doctrine: 'DEFENSE_NATO',
     },
     'coalition-eurasia': {
       id: 'coalition-eurasia',
@@ -1213,6 +1214,7 @@ export function createInitialCoalitions(): Record<string, Coalition> {
       members: ['CN', 'RU', 'IR', 'KP', 'PK'],
       invited: [],
       createdRound: 1,
+      doctrine: 'ECONOMIC_BLOC',
     },
   };
 }
@@ -1249,6 +1251,14 @@ type CountrySeed = Omit<
   | 'conqueredBy'
   | 'occupierId'
   | 'autoSellSurplus'
+  | 'economicPolicy'
+  | 'policySwitchedThisRound'
+  | 'smartEconUsedThisRound'
+  | 'economicTreaties'
+  | 'researchAllies'
+  | 'unVetoPledgesTo'
+  | 'diplomaticCommitments'
+  | 'lastVetoRound'
   | 'devastation'
   | 'integrityPct'
   | 'regimeCrisisStreak'
@@ -1334,7 +1344,7 @@ export function createInitialMissionsForCountry(
         icon: '🕊️',
         kind: 'DIPLOMATIC_NETWORK',
         titleFa: 'شبکه پیمان‌های راهبردی و مشروعیت ملی',
-        descFa: 'به حداقل ۴ متحد رسمی (یا محرمانه) و رضایت مردم بالای ۷۶٪ دست یابید.',
+        descFa: 'با حفظ رضایت مردم بالای ۷۲٪، تعداد متحدان رسمی، محرمانه و تجاری خود را به ۴ برسانید.',
         targetValue: 4,
         currentValue: 0,
         rewardCashB: 60,
@@ -1434,7 +1444,7 @@ function makeCountry(seed: CountrySeed): CountryState {
 
   return {
     ...seed,
-    treasuryB: Math.max(68, Math.round(seed.treasuryB * 0.78)),
+    treasuryB: Math.max(78, Math.round(seed.treasuryB * 0.88)),
     orbitalSatellites: totalSats,
     constellations,
     missionBonusScore: 0,
@@ -1442,6 +1452,14 @@ function makeCountry(seed: CountrySeed): CountryState {
     missionRerollsUsedThisRound: 0,
     secretMissions: createInitialMissionsForCountry(seed.id, seed.aiPersonality),
     secretAllies: [],
+    economicPolicy: 'BALANCED',
+    policySwitchedThisRound: false,
+    smartEconUsedThisRound: 0,
+    economicTreaties: [],
+    researchAllies: [],
+    unVetoPledgesTo: {},
+    diplomaticCommitments: {},
+    lastVetoRound: -5,
     waterReserve: seed.waterReserve ?? (isWaterRich ? 260 : isArid ? 125 : 185),
     waterProduction: seed.waterProduction ?? (isWaterRich ? 92 : isArid ? 42 : 64),
     waterConsumption: seed.waterConsumption ?? (isWaterRich ? 58 : isArid ? 44 : 52),
@@ -2625,6 +2643,7 @@ export function createInitialMinorNations(): Record<string, MinorNationState> {
         occupierId: null,
         occupationPct: 0,
         conqueredBy: null,
+        developmentLevel: 0,
       };
     } else {
       const nameFa = WORLD_EN_TO_FA[rawName] || rawName;
@@ -2648,6 +2667,7 @@ export function createInitialMinorNations(): Record<string, MinorNationState> {
         occupierId: null,
         occupationPct: 0,
         conqueredBy: null,
+        developmentLevel: 0,
       };
     }
   }

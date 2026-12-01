@@ -5,11 +5,13 @@ import {
   evaluateMinorOpDetails,
   getConstellationUpgradeInfo,
   getEmergencyActionCost,
+  getGlobalSpotPrices,
   getInfraNextCost,
   getMaxBuildsPerRound,
   getMaxUpgradesPerRound,
   getTotalConstellationSatellites,
   getUpgradeNextCost,
+  recomputeGlobalOilEquilibrium,
 } from '../shared/advisor.js';
 import {
   ALL_COUNTRY_IDS,
@@ -138,6 +140,54 @@ export function evaluateAITradeOffer(
     };
   }
 
+  // 3.5 ECONOMIC FREE TRADE PACT
+  if (offer.offerType === 'ECONOMIC_FREE_TRADE') {
+    if ((ai.economicTreaties || []).includes(sender.id)) {
+      return { accepted: true, reasonFa: 'پیمان تجارت آزاد دوجانبه هم‌اکنون فعال است.' };
+    }
+    if (ai.lastAttackedBy === sender.id || sender.sanctionedBy.includes(ai.id) || rel < 15) {
+      return {
+        accepted: false,
+        reasonFa: `${ai.nameFa} به دلیل سطح روابط (${rel}) یا تحریم، با پیمان تجارت آزاد موافقت نکرد (حداقل رابطه +۱۵ لازم است).`,
+      };
+    }
+    const minFee = rel >= 42 ? 0 : Math.round(12 * hardModeFactor);
+    if (offer.priceB >= minFee) {
+      return {
+        accepted: true,
+        reasonFa: `📈 ${ai.nameFa} پیمان تجارت آزاد و کریدور گمرکی با ${sender.nameFa} را امضا کرد (+$10B درآمد ماهانه برای هر دو طرف)!`,
+      };
+    }
+    return {
+      accepted: false,
+      reasonFa: `وزارت اقتصاد ${ai.nameFa} برای راه‌اندازی کریدور تجارت آزاد حداقل $${minFee}B هزینه زیرساخت گمرکی خواست.`,
+    };
+  }
+
+  // 3.6 JOINT RESEARCH PACT
+  if (offer.offerType === 'RESEARCH_PACT') {
+    if ((ai.researchAllies || []).includes(sender.id)) {
+      return { accepted: true, reasonFa: 'پیمان همکاری علمی مشترک هم‌اکنون فعال است.' };
+    }
+    if (ai.lastAttackedBy === sender.id || rel < 25) {
+      return {
+        accepted: false,
+        reasonFa: `${ai.nameFa} برای پیمان مشترک علمی-فناوری حداقل رابطه +۲۵ را شرط کرده است (فعلی: ${rel}).`,
+      };
+    }
+    const minResearchFee = rel >= 50 ? 10 : Math.round(16 * hardModeFactor);
+    if (offer.priceB >= minResearchFee) {
+      return {
+        accepted: true,
+        reasonFa: `🔬 ${ai.nameFa} پیمان پژوهش و فناوری مشترک با ${sender.nameFa} را امضا کرد (-۸٪ هزینه ارتقای تمام دکترین‌ها)!`,
+      };
+    }
+    return {
+      accepted: false,
+      reasonFa: `وزارت علوم ${ai.nameFa} برای پیمان تحقیقاتی حداقل $${minResearchFee}B مشارکت بودجه می‌خواهد.`,
+    };
+  }
+
   // 4. WEAPON IMPORT / EXPORT
   if (offer.offerType === 'WEAPON' && offer.weaponId) {
     const spec = WEAPONS_CATALOG[offer.weaponId];
@@ -188,42 +238,60 @@ export function evaluateAITradeOffer(
     }
   }
 
-  // 5. BILATERAL RESOURCE DEALS (Realistic tightened pricing!)
+  // 5. BILATERAL RESOURCE DEALS (Scarcity-aware pricing rewards smart player trading!)
   const unitFair: Record<string, number> = {
-    OIL: (room.market.oilPriceUsd / 82) * 0.34,
-    GAS: (room.market.gasPriceIndex / 100) * 0.26,
-    FOOD: (room.market.foodPriceIndex / 100) * 0.25,
-    WATER: 0.22,
-    URANIUM: 1.2,
+    OIL: (room.market.oilPriceUsd / 82) * 0.36,
+    GAS: (room.market.gasPriceIndex / 100) * 0.28,
+    FOOD: (room.market.foodPriceIndex / 100) * 0.27,
+    WATER: 0.24,
+    URANIUM: 1.25,
   };
-  const fairTotalB = Math.max(4, Math.round((unitFair[offer.offerType] || 0.28) * offer.amount));
+  const fairTotalB = Math.max(5, Math.round((unitFair[offer.offerType] || 0.3) * offer.amount));
+
+  const aiNeedsOil = offer.offerType === 'OIL' && (ai.oilConsumption > ai.oilProduction + 10 || ai.oilReserve < 90);
+  const aiNeedsGas = offer.offerType === 'GAS' && (ai.gasConsumption > ai.gasProduction + 8 || ai.gasReserve < 90);
+  const aiNeedsFood = offer.offerType === 'FOOD' && (ai.foodConsumption > ai.foodProduction + 5 || ai.foodReserve < 95);
+  const aiNeedsWater = offer.offerType === 'WATER' && ((ai.waterConsumption || 50) > (ai.waterProduction || 60) || (ai.waterReserve || 0) < 110);
+  const scarcityMult = aiNeedsOil || aiNeedsGas || aiNeedsFood || aiNeedsWater ? 1.34 : 1.14;
+  const maxAcceptedSellPrice = Math.round(fairTotalB * scarcityMult);
 
   if (offer.direction === 'SELL') {
-    if (ai.treasuryB < offer.priceB + 25) {
+    if (ai.treasuryB < offer.priceB + 20) {
       return { accepted: false, reasonFa: `${ai.nameFa} بودجه مازاد برای این خرید ندارد.` };
     }
-    if (offer.priceB <= Math.round(fairTotalB * 1.12)) {
-      adjustRelation(ai, sender, 4);
+    if (offer.priceB <= maxAcceptedSellPrice) {
+      adjustRelation(ai, sender, 5);
       return {
         accepted: true,
-        reasonFa: `${ai.nameFa} محموله ارسالی ${sender.nameFa} را به مبلغ $${offer.priceB}B خریداری کرد (+۴ بهبود رابطه).`,
+        reasonFa: `${ai.nameFa} محموله ارسالی ${sender.nameFa} را به مبلغ $${offer.priceB}B خریداری کرد${
+          scarcityMult > 1.2 ? ' (نرخ ویژه نیاز بازار)' : ''
+        } (+۵ بهبود رابطه).`,
       };
     }
-    return { accepted: false, reasonFa: `${ai.nameFa} قیمت پیشنهادی را بالاتر از نرخ منصفانه قرارداد (${fairTotalB}B) دانست.` };
+    return {
+      accepted: false,
+      reasonFa: `${ai.nameFa} حداکثر تا $${maxAcceptedSellPrice}B برای این محموله می‌پردازد (نرخ پایه: $${fairTotalB}B).`,
+    };
   }
 
   if (offer.direction === 'BUY') {
-    if (offer.priceB >= Math.round(fairTotalB * 0.92)) {
+    if (offer.priceB >= Math.round(fairTotalB * 0.9)) {
       adjustRelation(ai, sender, 4);
       return {
         accepted: true,
         reasonFa: `${ai.nameFa} محموله درخواستی را به ${sender.nameFa} صادر کرد (+۴ بهبود رابطه).`,
       };
     }
-    return { accepted: false, reasonFa: `${ai.nameFa} قیمت پیشنهادی را کمتر از ارزش واقعی محموله دانست.` };
+    return { accepted: false, reasonFa: `${ai.nameFa} قیمت پیشنهادی را کمتر از ارزش واقعی محموله ($${fairTotalB}B) دانست.` };
   }
 
   return { accepted: false, reasonFa: 'پیشنهاد رد شد.' };
+}
+
+export interface AIChatOutcome {
+  replyText: string;
+  generatedTrade?: TradeOffer;
+  generatedInviteCoalitionId?: string;
 }
 
 export function processInteractiveAIChat(
@@ -231,16 +299,18 @@ export function processInteractiveAIChat(
   aiCountry: CountryState,
   humanCountry: CountryState,
   text: string
-): string {
+): AIChatOutcome {
   const aiMil = computeCountryMilitary(aiCountry);
   const humMil = computeCountryMilitary(humanCountry);
   const msg = text.trim();
   const chatTrackKey = `_chatRelRound_${humanCountry.id}`;
   const alreadyBoostedThisRound =
     (aiCountry as unknown as Record<string, number>)[chatTrackKey] === room.round;
+  const rel = aiCountry.relations[humanCountry.id] ?? 15;
 
+  // 1. Third-country warning / intelligence discussion
   const mentionedThird = Object.values(room.countries).find(
-    (c) => c.id !== aiCountry.id && c.id !== humanCountry.id && msg.includes(c.nameFa)
+    (c) => c.id !== aiCountry.id && c.id !== humanCountry.id && !c.isEliminated && msg.includes(c.nameFa)
   );
   if (
     mentionedThird &&
@@ -250,40 +320,219 @@ export function processInteractiveAIChat(
       msg.includes('دشمن') ||
       msg.includes('خیانت') ||
       msg.includes('تحریم') ||
-      msg.includes('اتم'))
+      msg.includes('اتم') ||
+      msg.includes('هشدار'))
   ) {
     const pairRel = aiCountry.relations[mentionedThird.id] ?? 15;
     const persuadeChance =
-      32 +
+      35 +
       humanCountry.upgrades.INTELLIGENCE * 5 +
-      (aiCountry.relations[humanCountry.id] > 25 ? 14 : 0) -
+      (rel > 25 ? 15 : 0) -
       (pairRel >= 60 ? 22 : 0);
     if (Math.random() * 100 < persuadeChance && !alreadyBoostedThisRound) {
       (aiCountry as unknown as Record<string, number>)[chatTrackKey] = room.round;
       adjustRelation(aiCountry, mentionedThird, -12);
-      return `وزارت خارجه ${aiCountry.nameFa}: هشدار امنیتی شما درباره «${mentionedThird.nameFa}» ثبت شد و حساسیت اطلاعاتی ما افزایش یافت (رابطه با آن‌ها: ${aiCountry.relations[mentionedThird.id]}). برای اقدام عملی می‌توانید از منوی «درخواست‌های راهبردی» یا «عملیات فریب» استفاده کنید.`;
+      return {
+        replyText: `وزارت خارجه ${aiCountry.nameFa}: گزارش امنیتی شما درباره «${mentionedThird.nameFa}» در شورای امنیت ملی ما بررسی شد؛ سطح هشدار ما نسبت به آن‌ها بالا رفت (رابطه با ${mentionedThird.nameFa}: ${aiCountry.relations[mentionedThird.id]}). اگر هماهنگی عملیاتی می‌خواهید از منوی درخواست‌های راهبردی اقدام کنید.`,
+      };
     }
-    return `سفارت ${aiCountry.nameFa}: ادعاهای شفاهی علیه «${mentionedThird.nameFa}» بدون شواهد اطلاعاتی کافی پذیرفته نیست؛ برای تغییر جدی معادلات از بخش درخواست‌های راهبردی یا عملیات پرچم دروغین اقدام کنید.`;
+    return {
+      replyText: `سفارت ${aiCountry.nameFa}: موضع‌گیری علیه «${mentionedThird.nameFa}» نیازمند شواهد عینی یا توافق رسمی است. رابطه فعلی ما با آن‌ها ${pairRel} است.`,
+    };
   }
 
-  if (msg.includes('تهدید') || msg.includes('اولتیماتوم') || msg.includes('عقب‌نشینی') || msg.includes('تسلیم')) {
+  // 2. Threat / Ultimatum
+  if (msg.includes('تهدید') || msg.includes('اولتیماتوم') || msg.includes('عقب‌نشینی') || msg.includes('تسلیم') || msg.includes('جنگ')) {
     const myDeterrence = humMil.attackScore + humMil.defenseScore * 0.5 + humanCountry.warheads * 24;
     const aiDeterrence = aiMil.attackScore + aiMil.defenseScore * 0.7 + aiCountry.warheads * 24;
-    if (myDeterrence > aiDeterrence * 1.35 && !aiCountry.isUNVetoMember) {
+    if (myDeterrence > aiDeterrence * 1.32 && !aiCountry.isUNVetoMember) {
       aiCountry.orders = aiCountry.orders.filter((o) => o.targetCountry !== humanCountry.id);
       adjustRelation(aiCountry, humanCountry, -8);
-      return `شورای امنیت ملی ${aiCountry.nameFa}: با توجه به آرایش نظامی فعلی، دستور خویشتن‌داری موقت صادر شد؛ برای توافقات مشخص از بخش «درخواست‌های راهبردی» اقدام کنید.`;
+      return {
+        replyText: `شورای امنیت ملی ${aiCountry.nameFa}: پیام بازدارنده شما دریافت شد؛ به نیروهای خود دستور خویشتن‌داری موقت دادیم تا تنش از کنترل خارج نشود.`,
+      };
     }
-    adjustRelation(aiCountry, humanCountry, -14);
-    return `ستاد کل ارتش ${aiCountry.nameFa}: لحن تهدیدآمیز شما مردود است! زرادخانه دفاعی ما آماده پاسخ کوبنده به هرگونه تجاوز است (رابطه به ${aiCountry.relations[humanCountry.id]} کاهش یافت).`;
+    adjustRelation(aiCountry, humanCountry, -12);
+    return {
+      replyText: `ستاد کل ارتش ${aiCountry.nameFa}: ما زیر فشار تهدید عقب‌نشینی نمی‌کنیم! پدافند و زرادخانه ما آماده پاسخ متقابل است (رابطه فعلی: ${aiCountry.relations[humanCountry.id]}).`,
+    };
   }
 
+  // 3. UN Security Council / Veto Lobbying
+  if (msg.includes('سازمان ملل') || msg.includes('قطعنامه') || msg.includes('وتو') || msg.includes('شورای امنیت') || msg.includes('رای')) {
+    const activeRes = room.resolutions.find((r) => r.status === 'ACTIVE');
+    if (aiCountry.isUNVetoMember) {
+      if (rel >= 45 && (!activeRes || activeRes.target !== aiCountry.id)) {
+        aiCountry.unVetoPledgesTo = aiCountry.unVetoPledgesTo || {};
+        aiCountry.unVetoPledgesTo[humanCountry.id] = room.round + 1;
+        return {
+          replyText: `نماینده دائم ${aiCountry.nameFa} در شورای امنیت: به پاس روابط سازنده (${rel > 0 ? `+${rel}` : rel})، تعهد می‌دهیم در طرح‌های پیشنهادی شما تا پایان ماه آینده از حق وتو علیه شما استفاده نکنیم!`,
+        };
+      }
+      return {
+        replyText: `نماینده ${aiCountry.nameFa} در سازمان ملل: استفاده ما از حق وتو تابع منافع ملی و روابط دوجانبه است (رابطه فعلی: ${rel}). برای تضمین عدم وتو، رابطه را بالای +۴۵ برسانید یا از درخواست «تعهد عدم وتو» استفاده کنید.`,
+      };
+    }
+    if (activeRes) {
+      const targetName = room.countries[activeRes.target]?.nameFa || activeRes.target;
+      const leaning = (aiCountry.relations[activeRes.target] ?? 0) < 0 ? 'موافق قطعنامه' : 'مخالف یا ممتنع';
+      return {
+        replyText: `هیئت دیپلماتیک ${aiCountry.nameFa} در نیویورک: در خصوص قطعنامه فعال مربوط به ${targetName}، ارزیابی فعلی ما «${leaning}» است.`,
+      };
+    }
+    return {
+      replyText: `نمایندگی ${aiCountry.nameFa} در سازمان ملل: در حال حاضر قطعنامه فعالی در صحن علنی نیست؛ مواضع ما بر اساس اتحادها و صلح منطقه‌ای تنظیم می‌شود.`,
+    };
+  }
+
+  // 4. Chokepoint / Strait Diplomacy
+  const controlledCp = Object.values(room.chokepoints).find((cp) => cp.controller === aiCountry.id);
+  if (msg.includes('تنگه') || msg.includes('آبراه') || msg.includes('هرمز') || msg.includes('سوئز') || msg.includes('مالاکا') || msg.includes('بسفر')) {
+    if (controlledCp) {
+      const statusFa = controlledCp.status === 'OPEN' ? 'آزاد' : controlledCp.status === 'RESTRICTED' ? 'بازرسی نظامی' : 'مسدود';
+      const lockInfo =
+        controlledCp.lockedUntilRound && room.round <= controlledCp.lockedUntilRound
+          ? ` (متعهد به ثبات وضعیت تا ماه ${controlledCp.lockedUntilRound})`
+          : '';
+      return {
+        replyText: `فرماندهی دریایی ${aiCountry.nameFa}: وضعیت کنونی «${controlledCp.nameFa}» در حالت «${statusFa}» است${lockInfo}. برای توافق رسمی تغییر وضعیت تنگه با ضمانت ۳ ماهه، از پنل «درخواست راهبردی» روی نقشه اقدام کنید.`,
+      };
+    }
+    return {
+      replyText: `وزارت خارجه ${aiCountry.nameFa}: ما کنترل مستقیم تنگه دریایی خاصی نداریم، اما از امنیت کشتیرانی و ثبات بازار نفت حمایت می‌کنیم.`,
+    };
+  }
+
+  // 5. Bilateral Resource Trade Proposal via Chat!
+  if (
+    msg.includes('نفت') ||
+    msg.includes('گاز') ||
+    msg.includes('غذا') ||
+    msg.includes('گندم') ||
+    msg.includes('آب') ||
+    msg.includes('فروش') ||
+    msg.includes('خرید') ||
+    msg.includes('تجارت')
+  ) {
+    if (humanCountry.sanctionedBy.includes(aiCountry.id) || rel < -30) {
+      return {
+        replyText: `وزارت بازرگانی ${aiCountry.nameFa}: تا زمانی که تحریم یا تنش شدید میان ما برقرار است (رابطه: ${rel}) امکان امضای قرارداد تجاری جدید وجود ندارد.`,
+      };
+    }
+    const spot = getGlobalSpotPrices(room.market);
+    if (msg.includes('نفت') || msg.includes('گاز')) {
+      if (aiCountry.oilConsumption > aiCountry.oilProduction && humanCountry.oilReserve >= 60) {
+        const offerPrice = Math.max(16, Math.round(spot.oilBuy50B * 1.12));
+        const trade: TradeOffer = {
+          id: uid('chat-trd'),
+          round: room.round,
+          from: aiCountry.id,
+          to: humanCountry.id,
+          offerType: 'OIL',
+          amount: 50,
+          priceB: offerPrice,
+          direction: 'BUY',
+          noteFa: `پیشنهاد مستقیم خرید ۵۰ واحد نفت از ${humanCountry.nameFa} در پی مذاکره دیپلماتیک`,
+          status: 'PENDING',
+        };
+        return {
+          replyText: `وزارت انرژی ${aiCountry.nameFa}: به دلیل نیاز پالایشگاه‌هایمان، هم‌اکنون یک قرارداد خرید ۵۰ واحد نفت با قیمت عالی $${offerPrice}B برای امضای شما به میز قراردادها ارسال کردیم!`,
+          generatedTrade: trade,
+        };
+      }
+      if (aiCountry.oilProduction > aiCountry.oilConsumption && aiCountry.oilReserve >= 80) {
+        const sellPrice = Math.max(15, spot.oilBuy50B - 2);
+        const trade: TradeOffer = {
+          id: uid('chat-trd'),
+          round: room.round,
+          from: aiCountry.id,
+          to: humanCountry.id,
+          offerType: 'OIL',
+          amount: 50,
+          priceB: sellPrice,
+          direction: 'SELL',
+          noteFa: `عرضه ۵۰ واحد نفت خام از سوی ${aiCountry.nameFa}`,
+          status: 'PENDING',
+        };
+        return {
+          replyText: `وزارت نفت ${aiCountry.nameFa}: آماده صادرات ۵۰ واحد نفت به نرخ $${sellPrice}B هستیم؛ پیش‌نویس قرارداد به میز شما ارسال شد.`,
+          generatedTrade: trade,
+        };
+      }
+    }
+    if ((msg.includes('غذا') || msg.includes('گندم') || msg.includes('آب')) && aiCountry.foodReserve >= 130) {
+      const foodPrice = Math.max(14, spot.foodBuy50B - 1);
+      const trade: TradeOffer = {
+        id: uid('chat-trd'),
+        round: room.round,
+        from: aiCountry.id,
+        to: humanCountry.id,
+        offerType: 'FOOD',
+        amount: 50,
+        priceB: foodPrice,
+        direction: 'SELL',
+        noteFa: `قرارداد تامین ۵۰ واحد غلات از ${aiCountry.nameFa}`,
+        status: 'PENDING',
+      };
+      return {
+        replyText: `وزارت کشاورزی ${aiCountry.nameFa}: ذخایر غلات ما کافی است؛ قرارداد تحویل ۵۰ واحد غذا به مبلغ $${foodPrice}B برایتان ارسال شد.`,
+        generatedTrade: trade,
+      };
+    }
+    return {
+      replyText: `وزارت اقتصاد ${aiCountry.nameFa}: قیمت جهانی نفت اکنون $${room.market.oilPriceUsd} است. می‌توانید پیشنهاد خرید/فروش یا پیمان تجارت آزاد (+$10B/ماه) را از پنل کشور ما ثبت کنید.`,
+    };
+  }
+
+  // 6. Weapons / Defense Exports
+  if (msg.includes('سلاح') || msg.includes('موشک') || msg.includes('جنگنده') || msg.includes('پدافند') || msg.includes('تانک') || msg.includes('پهپاد')) {
+    const indigenous = Object.values(WEAPONS_CATALOG).filter((w) => w.originCountry === aiCountry.id);
+    if (indigenous.length === 0) {
+      return {
+        replyText: `وزارت دفاع ${aiCountry.nameFa}: کشور ما صادرکننده عمده تسلیحات بومی نیست، اما در چارچوب ائتلاف‌های دفاعی آماده همکاری امنیتی هستیم.`,
+      };
+    }
+    if (humanCountry.sanctionedBy.includes(aiCountry.id) || rel < -25) {
+      return {
+        replyText: `وزارت دفاع ${aiCountry.nameFa}: با توجه به سطح روابط (${rel})، صادرات تسلیحات بومی به کشور شما در حال حاضر ممنوع است.`,
+      };
+    }
+    const sampleNames = indigenous.slice(0, 3).map((w) => w.nameFa).join('، ');
+    return {
+      replyText: `وزارت دفاع ${aiCountry.nameFa}: سامانه‌های بومی ما شامل (${sampleNames}) است. می‌توانید از بخش «خرید تسلیحات بومی» روی نقشه سفارش دهید${
+        aiCountry.allies.includes(humanCountry.id) ? ' (با تخفیف ویژه متحد رسمی!)' : '.'
+      }`,
+    };
+  }
+
+  // 7. Sanctions Discussion
+  if (msg.includes('تحریم')) {
+    if (humanCountry.sanctionedBy.includes(aiCountry.id)) {
+      if (rel >= 28 && aiCountry.lastAttackedBy !== humanCountry.id) {
+        humanCountry.sanctionedBy = humanCountry.sanctionedBy.filter((id) => id !== aiCountry.id);
+        return {
+          replyText: `وزارت خزانه‌داری ${aiCountry.nameFa}: در پی بهبود روابط دوجانبه (${rel})، تحریم‌های یک‌جانبه ما علیه ${humanCountry.nameFa} رسماً لغو شد!`,
+        };
+      }
+      return {
+        replyText: `وزارت خارجه ${aiCountry.nameFa}: برای لغو تحریم‌ها، ابتدا روابط را به +۲۸ برسانید یا از منوی درخواست‌های راهبردی پیشنهاد لغو تحریم ارسال کنید.`,
+      };
+    }
+    return {
+      replyText: `وزارت خارجه ${aiCountry.nameFa}: هیچ تحریم دوجانبه‌ای از سوی ما علیه ${humanCountry.nameFa} برقرار نیست.`,
+    };
+  }
+
+  // 8. Peace / Alliance / Friendship / Coalition
   if (
     msg.includes('صلح') ||
+    msg.includes('آتش‌بس') ||
     msg.includes('دوست') ||
     msg.includes('اتحاد') ||
+    msg.includes('ائتلاف') ||
     msg.includes('همکاری') ||
     msg.includes('سلام') ||
+    msg.includes('درود') ||
     msg.includes('توافق')
   ) {
     if (!alreadyBoostedThisRound) {
@@ -294,13 +543,47 @@ export function processInteractiveAIChat(
       }
     }
     const newRel = aiCountry.relations[humanCountry.id];
-    if (newRel >= 30) {
-      return `وزارت خارجه ${aiCountry.nameFa}: از پیام دوستانه ${humanCountry.nameFa} خرسندیم! روابط دو کشور به سطح مثبت (+${newRel}) رسیده و آماده بررسی درخواست‌های راهبردی و پیمان دفاعی هستیم.`;
+
+    // If AI leads a coalition and human is not in one & relation >= 25, invite them!
+    const ledCoalition = Object.values(room.coalitions).find((c) => c.leader === aiCountry.id);
+    let inviteCid: string | undefined;
+    if (
+      msg.includes('ائتلاف') &&
+      ledCoalition &&
+      !humanCountry.coalitionId &&
+      newRel >= 22 &&
+      !ledCoalition.invited.includes(humanCountry.id)
+    ) {
+      ledCoalition.invited.push(humanCountry.id);
+      inviteCid = ledCoalition.id;
     }
-    return `وزارت خارجه ${aiCountry.nameFa}: گام دیپلماتیک شما فضای مذاکره را بهبود بخشید (رابطه فعلی: ${newRel}).`;
+
+    if (inviteCid && ledCoalition) {
+      return {
+        replyText: `وزارت خارجه ${aiCountry.nameFa}: دعوت‌نامه رسمی پیوستن به «${ledCoalition.nameFa}» هم‌اکنون برای شما ارسال شد! می‌توانید از بخش ائتلاف‌ها عضویت را بپذیرید.`,
+        generatedInviteCoalitionId: inviteCid,
+      };
+    }
+    if (newRel >= 30) {
+      return {
+        replyText: `وزارت خارجه ${aiCountry.nameFa}: از رویکرد سازنده ${humanCountry.nameFa} استقبال می‌کنیم! رابطه ما به ${newRel}+ رسیده و آماده امضای پیمان تجارت آزاد، پیمان علمی یا اتحاد دفاعی هستیم.`,
+      };
+    }
+    return {
+      replyText: `وزارت خارجه ${aiCountry.nameFa}: پیام دوستانه شما فضای مذاکره را بهبود بخشید (شاخص رابطه: ${newRel > 0 ? `+${newRel}` : newRel}).`,
+    };
   }
 
-  return `وزارت خارجه ${aiCountry.nameFa} (${aiCountry.capitalFa}): پیام رسمی شما ثبت شد (شاخص رابطه دوجانبه: ${aiCountry.relations[humanCountry.id]}). از پنل «درخواست‌های راهبردی» می‌توانید پیشنهادهای عملیاتی ارسال کنید.`;
+  // 9. Rich Contextual Default Briefing
+  const mySurplus =
+    aiCountry.oilProduction > aiCountry.oilConsumption + 20
+      ? 'صادرکننده نفت و انرژی'
+      : aiCountry.foodProduction > aiCountry.foodConsumption + 15
+      ? 'صادرکننده مواد غذایی'
+      : 'قدرت صنعتی و فناوری';
+  return {
+    replyText: `وزارت خارجه ${aiCountry.nameFa} (${aiCountry.capitalFa}): پیام شما ثبت شد (رابطه فعلی: ${rel > 0 ? `+${rel}` : rel}). ما به عنوان یک ${mySurplus} آماده گفتگو درباره قرارداد نفت/غلات، تجارت آزاد، توافق تنگه‌ها یا رای‌گیری سازمان ملل هستیم.`,
+  };
 }
 
 function runAIChokepointStrategy(
@@ -311,13 +594,16 @@ function runAIChokepointStrategy(
     const ctrl = room.countries[cp.controller];
     if (!ctrl || ctrl.playerId !== null || ctrl.isEliminated) continue;
 
+    // Respect diplomatic commitments on chokepoint status!
+    if (cp.lockedUntilRound && room.round <= cp.lockedUntilRound) continue;
+
     const underDirectWar = ctrl.lastAttackedBy !== null || ctrl.devastation >= 28;
     const underHeavySanctions = ctrl.sanctionedBy.length >= 3 && room.market.globalTension >= 48;
 
     let desired: ChokepointStatus = cp.status;
-    if (underDirectWar && Math.random() < 0.78) {
+    if (underDirectWar && Math.random() < 0.72) {
       desired = 'BLOCKADED';
-    } else if (underHeavySanctions && cp.status === 'OPEN' && Math.random() < 0.48) {
+    } else if (underHeavySanctions && cp.status === 'OPEN' && Math.random() < 0.42) {
       desired = ctrl.id === 'IR' ? 'BLOCKADED' : 'RESTRICTED';
     } else if (!underDirectWar && !underHeavySanctions && cp.status !== 'OPEN' && Math.random() < 0.55) {
       desired = cp.status === 'BLOCKADED' ? 'RESTRICTED' : 'OPEN';
@@ -325,18 +611,194 @@ function runAIChokepointStrategy(
 
     if (desired !== cp.status) {
       cp.status = desired;
+      cp.changedThisRound = true;
       if (desired === 'BLOCKADED') {
-        room.market.oilPriceUsd = Math.min(245, room.market.oilPriceUsd + Math.round(cp.oilImpactFactor * 52));
-        room.market.foodPriceIndex = Math.min(230, room.market.foodPriceIndex + 8);
-        room.market.globalTension = Math.min(100, room.market.globalTension + 14);
-      } else if (desired === 'RESTRICTED') {
-        room.market.oilPriceUsd = Math.min(240, room.market.oilPriceUsd + 10);
-      } else {
-        room.market.oilPriceUsd = Math.max(68, room.market.oilPriceUsd - 14);
+        room.market.foodPriceIndex = clamp(room.market.foodPriceIndex + 6, 75, 230);
+        room.market.globalTension = clamp(room.market.globalTension + 10, 0, 100);
       }
-      onChokepointChanged(ctrl, cp.nameFa, cp.coordinates, desired, room.market.oilPriceUsd);
+      const nextOil = recomputeGlobalOilEquilibrium(room, {
+        immediateReaction: true,
+        reasonFa:
+          desired === 'BLOCKADED'
+            ? `انسداد ${cp.nameFa} توسط ${ctrl.nameFa}`
+            : desired === 'RESTRICTED'
+            ? `تشدید بازرسی نظامی در ${cp.nameFa}`
+            : `بازگشایی مسیر دریایی ${cp.nameFa}`,
+      });
+      onChokepointChanged(ctrl, cp.nameFa, cp.coordinates, desired, nextOil);
     }
   }
+}
+
+export function isVetoableResolution(kind: ResolutionKind): boolean {
+  return kind === 'GLOBAL_SANCTION' || kind === 'IAEA_INSPECTION' || kind === 'ARMS_EMBARGO';
+}
+
+export function proposeNewRoundAIResolutions(
+  room: GameRoomState,
+  onAIPoliticalNews?: (agencyFa: string, headlineFa: string, bodyFa: string, involved: CountryId[]) => void
+): void {
+  if (!room.settings.enableAINations) return;
+  if (room.resolutions.filter((r) => r.status === 'ACTIVE').length >= 2) return;
+  if (Math.random() > 0.78) return;
+
+  const aiCountries = Object.values(room.countries).filter(
+    (c) => c.playerId === null && !c.isEliminated
+  );
+  const activeAIs = aiCountries.filter(
+    (a) => a.isUNVetoMember || a.aiPersonality === 'SUPERPOWER' || a.aiPersonality === 'REGIONAL_HAWK'
+  );
+  if (activeAIs.length === 0) return;
+
+  const top1 = room.rankings[0];
+  const top2 = room.rankings[1];
+  const runawayHegemonId: CountryId | null =
+    room.round >= 3 && top1 && top2 && top1.score > top2.score * 1.24 ? top1.countryId : null;
+
+  const proposer = activeAIs[Math.floor(Math.random() * activeAIs.length)];
+
+  // 1. Occasionally propose OPEC or Ceasefire or Aid resolutions based on world state!
+  if (room.market.globalTension >= 64 && Math.random() < 0.35) {
+    const activeTarget = Object.values(room.countries).find((c) => !c.isEliminated && c.lastAttackedBy);
+    if (activeTarget && !room.resolutions.some((r) => r.status === 'ACTIVE' && r.kind === 'CEASEFIRE_DEMAND')) {
+      const newRes: UNResolution = {
+        id: uid('un-ai'),
+        round: room.round,
+        proposer: proposer.id,
+        target: activeTarget.id,
+        kind: 'CEASEFIRE_DEMAND',
+        committeeFa: 'مجمع عمومی و کمیته صلح ژنو',
+        titleFa: `قطعنامه آتش‌بس فوری و کاهش تنش با محوریت ${activeTarget.nameFa} (پیشنهاد ${proposer.nameFa})`,
+        effectSummaryFa: 'کاهش ۱۸ واحدی تنش جهانی و ثبات بازارها (مجمع عمومی — بدون حق وتو).',
+        votesYes: [proposer.id],
+        votesNo: [],
+        votesAbstain: [],
+        isSecurityCouncilVetoable: false,
+        vetoedBy: null,
+        vetoReasonFa: null,
+        status: 'ACTIVE',
+      };
+      seedInitialAIStancesOnResolution(room, newRes);
+      room.resolutions.unshift(newRes);
+      onAIPoliticalNews?.(
+        'رویترز دیپلماتیک (نیویورک)',
+        `⚖️ نشست فوق‌العاده سازمان ملل: ${newRes.titleFa}`,
+        'رای‌گیری این قطعنامه در صحن مجمع عمومی آغاز شد.',
+        [proposer.id, activeTarget.id]
+      );
+      return;
+    }
+  }
+
+  if (room.market.oilPriceUsd >= 115 && Math.random() < 0.32 && !room.resolutions.some((r) => r.status === 'ACTIVE' && r.kind === 'OPEC_OIL_BOOST')) {
+    const newRes: UNResolution = {
+      id: uid('un-ai'),
+      round: room.round,
+      proposer: proposer.id,
+      target: proposer.id,
+      kind: 'OPEC_OIL_BOOST',
+      committeeFa: 'آژانس بین‌المللی انرژی و گروه ۲۰',
+      titleFa: `طرح اضطراری افزایش عرضه جهانی نفت به پیشنهاد ${proposer.nameFa} (-$16)`,
+      effectSummaryFa: 'کاهش تورم انرژی و تعدیل قیمت نفت خام (بدون حق وتو).',
+      votesYes: [proposer.id],
+      votesNo: [],
+      votesAbstain: [],
+      isSecurityCouncilVetoable: false,
+      vetoedBy: null,
+      vetoReasonFa: null,
+      status: 'ACTIVE',
+    };
+    seedInitialAIStancesOnResolution(room, newRes);
+    room.resolutions.unshift(newRes);
+    onAIPoliticalNews?.(
+      'بلومبرگ / سازمان ملل',
+      `📉 طرح فوری تعدیل بهای انرژی در سازمان ملل توسط ${proposer.nameFa}`,
+      'کشورهای واردکننده و تولیدکننده برای رای‌گیری فراخوانده شدند.',
+      [proposer.id]
+    );
+    return;
+  }
+
+  // 2. Otherwise target expansionists, nuclear proliferators, or intense rivals
+  const candidates = ALL_COUNTRY_IDS.filter((id) => {
+    const c = room.countries[id];
+    if (!c || id === proposer.id || c.isEliminated || proposer.allies.includes(id)) return false;
+    if (proposer.diplomaticCommitments?.[`NO_SANCTION:${id}`] && proposer.diplomaticCommitments[`NO_SANCTION:${id}`]! >= room.round) {
+      return false;
+    }
+    const alreadyTargeted = room.resolutions.some(
+      (r) => r.status === 'ACTIVE' && r.target === id
+    );
+    if (alreadyTargeted) return false;
+    const conqueredCount = Object.values(room.minorNations).filter((m) => m.conqueredBy === id).length;
+    return (
+      id === runawayHegemonId ||
+      conqueredCount >= 2 ||
+      c.devastation >= 30 ||
+      proposer.relations[id] <= -42
+    );
+  });
+
+  if (candidates.length === 0) return;
+  const enemy = room.countries[candidates[Math.floor(Math.random() * Math.min(3, candidates.length))]];
+  const conqueredCount = Object.values(room.minorNations).filter((m) => m.conqueredBy === enemy.id).length;
+  const kind: ResolutionKind =
+    enemy.nuclearProgress >= 65 && enemy.warheads === 0
+      ? 'IAEA_INSPECTION'
+      : conqueredCount >= 2
+      ? 'CONDEMN_AGGRESSION'
+      : Math.random() < 0.4
+      ? 'ARMS_EMBARGO'
+      : 'GLOBAL_SANCTION';
+
+  const titleFa =
+    kind === 'IAEA_INSPECTION'
+      ? `پرونده بازرسی فوری آژانس (IAEA) به پیشنهاد ${proposer.nameFa} علیه ${enemy.nameFa}`
+      : kind === 'ARMS_EMBARGO'
+      ? `قطعنامه تحریم تسلیحاتی علیه ${enemy.nameFa} به پیشنهاد ${proposer.nameFa}`
+      : kind === 'GLOBAL_SANCTION'
+      ? `قطعنامه تحریم اقتصادی شورای امنیت به پیشنهاد ${proposer.nameFa} علیه ${enemy.nameFa}`
+      : `قطعنامه محکومیت توسعه‌طلبی نظامی ${enemy.nameFa} به پیشنهاد ${proposer.nameFa}`;
+
+  const vetoable = isVetoableResolution(kind);
+  const newRes: UNResolution = {
+    id: uid('un-ai'),
+    round: room.round,
+    proposer: proposer.id,
+    target: enemy.id,
+    kind,
+    committeeFa:
+      kind === 'IAEA_INSPECTION'
+        ? 'شورای حکام آژانس اتمی'
+        : vetoable
+        ? 'شورای امنیت سازمان ملل'
+        : 'مجمع عمومی سازمان ملل',
+    titleFa,
+    effectSummaryFa:
+      kind === 'IAEA_INSPECTION'
+        ? 'کاهش ۱۸٪ پیشرفت هسته‌ای و جریمه مالی در صورت تصویب (قابل وتو).'
+        : kind === 'ARMS_EMBARGO'
+        ? 'ممنوعیت خرید سلاح و +۳۵٪ هزینه ساخت تسلیحات برای هدف در ۲ ماه (قابل وتو).'
+        : kind === 'GLOBAL_SANCTION'
+        ? 'اعمال تحریم هماهنگ بانکی و تجاری توسط کشورهای موافق (قابل وتو).'
+        : 'کاهش ۱۲٪ مشروعیت بین‌المللی و تضعیف روابط خارجی کشور هدف (بدون حق وتو).',
+    votesYes: [proposer.id],
+    votesNo: [],
+    votesAbstain: [],
+    isSecurityCouncilVetoable: vetoable,
+    vetoedBy: null,
+    vetoReasonFa: null,
+    status: 'ACTIVE',
+  };
+  seedInitialAIStancesOnResolution(room, newRes);
+  room.resolutions.unshift(newRes);
+
+  onAIPoliticalNews?.(
+    'رویترز دیپلماتیک (نیویورک)',
+    `⚖️ نشست اضطراری سازمان ملل: ${titleFa}`,
+    `سفیر ${proposer.nameFa} پیش‌نویس قطعنامه را ثبت کرد و رای‌گیری آغاز شد.`,
+    [proposer.id, enemy.id]
+  );
 }
 
 /**
@@ -388,14 +850,28 @@ export function runLivingWorldAITurn(
   for (const ai of aiCountries) {
     ai.orders = [];
 
-    if (diff === 'EXTREME') ai.treasuryB += 22;
-    else if (diff === 'HARD') ai.treasuryB += 12;
-    else if (ai.aiPersonality === 'SUPERPOWER') ai.treasuryB += 6;
+    // Light difficulty adjustment only; AI wins via smart policy & economic choices!
+    if (diff === 'EXTREME') ai.treasuryB += 10;
+    else if (diff === 'HARD') ai.treasuryB += 5;
 
-    // 1. Emergency Survival & Ruins Reconstruction
+    // 0. Smart Economic Policy Selection
+    if (ai.treasuryB < 85 && !ai.lastAttackedBy) {
+      ai.economicPolicy = 'AUSTERITY_SAVINGS';
+    } else if (ai.oilProduction - ai.oilConsumption >= 35 && room.market.oilPriceUsd >= 88 && !ai.maritimeBlockaded) {
+      ai.economicPolicy = 'EXPORT_BLITZ';
+    } else if (ai.approval >= 72 && ai.powerGrid >= 85) {
+      ai.economicPolicy = 'INDUSTRIAL_SURGE';
+    } else {
+      ai.economicPolicy = 'BALANCED';
+    }
+
+    // 1. Emergency Survival, Spot Surplus Monetization & Ruins Reconstruction
     if (ai.oilReserve < 45 && ai.treasuryB >= 28) {
       ai.treasuryB -= 20;
       ai.oilReserve += 55;
+    } else if (ai.oilReserve > 290 && ai.treasuryB < 150) {
+      ai.oilReserve -= 50;
+      ai.treasuryB += getGlobalSpotPrices(room.market).oilSell50B;
     }
     if (ai.foodReserve < 45 && ai.treasuryB >= 20) {
       ai.treasuryB -= 15;
@@ -530,21 +1006,54 @@ export function runLivingWorldAITurn(
       }
     }
 
-    // 2e. Smart Optimal Deterrence Army Cap (AI avoids bankrupting itself on excess units!)
+    // 2e. Smart Adaptive Deterrence Army Procurement
     const mil = computeCountryMilitary(ai);
-    const optimalMaxUnits = ai.aiPersonality === 'SUPERPOWER' ? 25 : 18;
-    if (ai.treasuryB >= 90 && mil.totalUnits < optimalMaxUnits && Math.random() < aiGrowthChance * 0.65) {
+    const optimalMaxUnits = ai.aiPersonality === 'SUPERPOWER' ? 24 : 18;
+    if (ai.treasuryB >= 88 && mil.totalUnits < optimalMaxUnits && Math.random() < aiGrowthChance * 0.68) {
       const buildable = Object.values(WEAPONS_CATALOG).filter(
         (w) =>
           (w.originCountry === ai.id || ai.allies.includes(w.originCountry)) &&
           (!w.minTrack || (ai.upgrades[w.minTrack.track] || 0) >= w.minTrack.level)
       );
       if (buildable.length > 0) {
-        const w = buildable[Math.floor(Math.random() * buildable.length)];
+        const underThreat = ai.lastAttackedBy !== null || ai.devastation >= 25;
+        let preferredPool = buildable;
+        if (underThreat && mil.antiBallisticUnits + mil.fighterCount < 5) {
+          const defPool = buildable.filter((w) => w.category === 'AIR_DEFENSE' || w.category === 'FIGHTER');
+          if (defPool.length > 0) preferredPool = defPool;
+        } else if (mil.armorCount < 2) {
+          const armorPool = buildable.filter((w) => w.category === 'ARMOR');
+          if (armorPool.length > 0) preferredPool = armorPool;
+        }
+        const w = preferredPool[Math.floor(Math.random() * preferredPool.length)];
         if (ai.treasuryB >= w.unitCostB + 30) {
           ai.treasuryB -= w.unitCostB;
           ai.weapons[w.id] = (ai.weapons[w.id] || 0) + 1;
         }
+      }
+    }
+
+    // 2f. Smart De-escalation: If severely battered, offer Peace Treaty to human attacker
+    if (
+      (ai.devastation >= 48 || ai.integrityPct <= 76) &&
+      ai.lastAttackedBy &&
+      room.countries[ai.lastAttackedBy]?.playerId !== null &&
+      !room.trades.some((t) => t.status === 'PENDING' && t.from === ai.id && t.to === ai.lastAttackedBy && t.offerType === 'PEACE_TREATY')
+    ) {
+      const targetH = room.countries[ai.lastAttackedBy];
+      if (targetH && !targetH.isEliminated) {
+        room.trades.unshift({
+          id: uid('ai-peace'),
+          round: room.round,
+          from: ai.id,
+          to: targetH.id,
+          offerType: 'PEACE_TREATY',
+          amount: 1,
+          priceB: 0,
+          direction: 'PACT',
+          noteFa: `پیشنهاد آتش‌بس و پیمان صلح ۳ ماهه از سوی ${ai.nameFa}`,
+          status: 'PENDING',
+        });
       }
     }
 
@@ -563,7 +1072,11 @@ export function runLivingWorldAITurn(
         !hegemon.isEliminated &&
         !(ai.nonAggressionPacts[hegemon.id] && ai.nonAggressionPacts[hegemon.id]! >= room.round)
       ) {
-        if (!hegemon.sanctionedBy.includes(ai.id) && ai.relations[hegemon.id] < 15) {
+        if (
+          !hegemon.sanctionedBy.includes(ai.id) &&
+          ai.relations[hegemon.id] < 15 &&
+          !(ai.diplomaticCommitments?.[`NO_SANCTION:${hegemon.id}`] && ai.diplomaticCommitments[`NO_SANCTION:${hegemon.id}`]! >= room.round)
+        ) {
           hegemon.sanctionedBy.push(ai.id);
         }
         if (ai.treasuryB >= 24) {
@@ -587,11 +1100,52 @@ export function runLivingWorldAITurn(
       }
     }
 
-    // 4. DECISIVE RETALIATION (Includes AI-vs-AI fallout triggered by False-Flag Sabotage!)
+    // 4. DECISIVE RETALIATION (With Combined-Arms SEAD + Strike when enemy air defense is strong!)
     if (ai.lastAttackedBy && room.countries[ai.lastAttackedBy] && !room.countries[ai.lastAttackedBy].isEliminated) {
       const aggressor = room.countries[ai.lastAttackedBy];
       const hasTruce = (ai.nonAggressionPacts[aggressor.id] || 0) >= room.round;
       if (!hasTruce && ai.treasuryB >= 22) {
+        const aggMil = computeCountryMilitary(aggressor);
+        const canAir = evaluateMilitaryOpDetails(ai, aggressor, 'AIR_SORTIE', room.round, room.minorNations, room.countries).canExecute;
+        const canMsl = evaluateMilitaryOpDetails(ai, aggressor, 'MISSILE_DRONE_STRIKE', room.round, room.minorNations, room.countries).canExecute;
+
+        if (aggMil.interceptRate >= 52 && canAir && canMsl && ai.treasuryB >= 42) {
+          const detAir = evaluateMilitaryOpDetails(ai, aggressor, 'AIR_SORTIE', room.round, room.minorNations, room.countries);
+          const detMsl = evaluateMilitaryOpDetails(ai, aggressor, 'MISSILE_DRONE_STRIKE', room.round, room.minorNations, room.countries);
+          ai.treasuryB -= 38;
+          ai.oilReserve = Math.max(0, ai.oilReserve - detAir.fuelCost - detMsl.fuelCost);
+          ai.orders.push(
+            {
+              id: uid('ai-ret-air'),
+              actor: ai.id,
+              kind: 'MILITARY_OPERATION',
+              targetCountry: aggressor.id,
+              militaryType: 'AIR_SORTIE',
+              targetSector: 'AIR_DEFENSE_NET',
+              estimatedSuccessPct: detAir.winPct,
+              costB: 18,
+              fuelCost: detAir.fuelCost,
+              summaryFa: `سرکوب رادار و پدافند ${aggressor.nameFa} توسط اسکادران ${ai.nameFa}`,
+              expectedImpactFa: 'گشودن مسیر برای حمله موشکی تلافی‌جویانه',
+            },
+            {
+              id: uid('ai-ret-msl'),
+              actor: ai.id,
+              kind: 'MILITARY_OPERATION',
+              targetCountry: aggressor.id,
+              militaryType: 'MISSILE_DRONE_STRIKE',
+              targetSector: Math.random() < 0.5 ? 'MILITARY_BASES' : 'POWER_PLANT',
+              estimatedSuccessPct: detMsl.winPct,
+              costB: 20,
+              fuelCost: detMsl.fuelCost,
+              summaryFa: `ضربه موشکی تلافی‌جویانه ${ai.nameFa} به ${aggressor.nameFa}`,
+              expectedImpactFa: 'پاسخ مستقیم به تجاوز یا بحران امنیتی',
+            }
+          );
+          ai.lastAttackedBy = null;
+          continue;
+        }
+
         const candidates: MilitaryOpType[] = [
           'MISSILE_DRONE_STRIKE',
           'AIR_SORTIE',
@@ -599,10 +1153,10 @@ export function runLivingWorldAITurn(
           'GROUND_CONQUEST',
         ];
         const validOp = candidates.find(
-          (op) => evaluateMilitaryOpDetails(ai, aggressor, op, room.round, room.minorNations).canExecute
+          (op) => evaluateMilitaryOpDetails(ai, aggressor, op, room.round, room.minorNations, room.countries).canExecute
         );
         if (validOp) {
-          const det = evaluateMilitaryOpDetails(ai, aggressor, validOp, room.round, room.minorNations);
+          const det = evaluateMilitaryOpDetails(ai, aggressor, validOp, room.round, room.minorNations, room.countries);
           const opCost = validOp === 'GROUND_CONQUEST' ? 34 : 20;
           if (ai.treasuryB >= opCost) {
             ai.treasuryB -= opCost;
@@ -726,81 +1280,6 @@ export function runLivingWorldAITurn(
     ai.isReady = true;
   }
 
-  // =========================================================================
-  // 6. SMART, DEDUPLICATED UN SECURITY COUNCIL AI DIPLOMACY (v6.0 Item #6!)
-  // =========================================================================
-  if (room.resolutions.filter((r) => r.status === 'ACTIVE').length < 2 && Math.random() < 0.72) {
-    const activeAIs = aiCountries.filter(
-      (a) => a.isUNVetoMember || a.aiPersonality === 'SUPERPOWER' || a.aiPersonality === 'REGIONAL_HAWK'
-    );
-    if (activeAIs.length > 0) {
-      const proposer = activeAIs[Math.floor(Math.random() * activeAIs.length)];
-      // Prioritize aggressive expansionists or nuclear proliferators or runaway hegemons!
-      const candidates = ALL_COUNTRY_IDS.filter((id) => {
-        const c = room.countries[id];
-        if (id === proposer.id || c.isEliminated || proposer.allies.includes(id)) return false;
-        const alreadyTargeted = room.resolutions.some(
-          (r) => r.status === 'ACTIVE' && r.target === id
-        );
-        if (alreadyTargeted) return false;
-        const conqueredCount = Object.values(room.minorNations).filter((m) => m.conqueredBy === id).length;
-        return (
-          id === runawayHegemonId ||
-          conqueredCount >= 2 ||
-          proposer.relations[id] <= -48
-        );
-      });
-
-      if (candidates.length > 0) {
-        const enemy = room.countries[candidates[0]];
-        const conqueredCount = Object.values(room.minorNations).filter((m) => m.conqueredBy === enemy.id).length;
-        const kind: ResolutionKind =
-          enemy.nuclearProgress >= 65 && enemy.warheads === 0
-            ? 'IAEA_INSPECTION'
-            : conqueredCount >= 2
-            ? 'CONDEMN_AGGRESSION'
-            : 'GLOBAL_SANCTION';
-
-        const titleFa =
-          kind === 'IAEA_INSPECTION'
-            ? `پرونده بازرسی فوری آژانس (IAEA) به پیشنهاد ${proposer.nameFa} علیه برنامه هسته‌ای ${enemy.nameFa}`
-            : kind === 'GLOBAL_SANCTION'
-            ? `قطعنامه تحریم فراگیر شورای امنیت به پیشنهاد ${proposer.nameFa} علیه ${enemy.nameFa}`
-            : `قطعنامه محکومیت توسعه‌طلبی نظامی ${enemy.nameFa} به پیشنهاد ${proposer.nameFa}`;
-
-        const newRes: UNResolution = {
-          id: uid('un-ai'),
-          round: room.round,
-          proposer: proposer.id,
-          target: enemy.id,
-          kind,
-          committeeFa: kind === 'IAEA_INSPECTION' ? 'شورای حکام آژانس اتمی' : 'شورای امنیت سازمان ملل',
-          titleFa,
-          effectSummaryFa:
-            kind === 'IAEA_INSPECTION'
-              ? 'کاهش ۱۸٪ پیشرفت هسته‌ای و جریمه بانکی در صورت تصویب.'
-              : kind === 'GLOBAL_SANCTION'
-              ? 'اعمال تحریم هماهنگ بانکی و تجاری توسط کشورهای موافق.'
-              : 'کاهش ۱۲٪ مشروعیت بین‌المللی و تضعیف روابط خارجی کشور هدف.',
-          votesYes: [proposer.id],
-          votesNo: [],
-          vetoedBy: null,
-          vetoReasonFa: null,
-          status: 'ACTIVE',
-        };
-        seedInitialAIStancesOnResolution(room, newRes);
-        room.resolutions.unshift(newRes);
-
-        callbacks?.onAIPoliticalNews?.(
-          'رویترز دیپلماتیک (نیویورک)',
-          `⚖️ نشست اضطراری سازمان ملل: ${titleFa}`,
-          `سفیر ${proposer.nameFa} پیش‌نویس قطعنامه را روی میز شورای امنیت گذاشت و رایزنی برای کسب آرا یا وتو آغاز شد.`,
-          [proposer.id, enemy.id]
-        );
-      }
-    }
-  }
-
   // 6b. BRICS+ Formation on Round 3
   if (room.round === 3 && !room.coalitions['coalition-brics']) {
     const founder = ['IN', 'BR', 'SA']
@@ -814,6 +1293,7 @@ export function runLivingWorldAITurn(
         members: [founder.id],
         invited: [],
         createdRound: room.round,
+        doctrine: 'ECONOMIC_BLOC',
       };
       founder.coalitionId = 'coalition-brics';
       for (const other of ['BR', 'SA', 'EG'] as CountryId[]) {
@@ -910,9 +1390,13 @@ export function runLivingWorldAITurn(
 export function seedInitialAIStancesOnResolution(room: GameRoomState, res: UNResolution): void {
   const target = room.countries[res.target];
   if (!target) return;
+  if (!res.votesAbstain) res.votesAbstain = [];
+  if (res.isSecurityCouncilVetoable === undefined) {
+    res.isSecurityCouncilVetoable = isVetoableResolution(res.kind);
+  }
   for (const c of Object.values(room.countries)) {
     if (c.playerId !== null || c.isEliminated) continue;
-    if (res.votesYes.includes(c.id) || res.votesNo.includes(c.id)) continue;
+    if (res.votesYes.includes(c.id) || res.votesNo.includes(c.id) || res.votesAbstain.includes(c.id)) continue;
 
     if (res.kind === 'OPEC_OIL_CUT' && c.oilProduction >= 85) {
       res.votesYes.push(c.id);
@@ -927,18 +1411,21 @@ export function seedInitialAIStancesOnResolution(room: GameRoomState, res: UNRes
 }
 
 /**
- * Smart, Bug-Free UN Voting & P5 Veto Engine (v6.0 Item #6):
- * Evaluates alliances, secret pacts, coalition solidarity, oil import dependency, and recent aggression!
+ * Calibrated UN Voting & P5 Veto Engine:
+ * - Only Security Council resolutions (GLOBAL_SANCTION, IAEA_INSPECTION, ARMS_EMBARGO) can be vetoed.
+ * - P5 vetoes only for direct self-defense or deep core allies (rel >= 60 + 1-round veto restraint),
+ *   respecting UN_VETO_PLEDGE commitments and letting genuine coalitions pass resolutions!
+ * - Neutral swing nations abstain instead of defaulting to NO.
  */
 export function castAIVotesOnResolution(room: GameRoomState, res: UNResolution): void {
   const target = room.countries[res.target];
   const proposer = room.countries[res.proposer];
   if (!target || !proposer) return;
+  if (!res.votesAbstain) res.votesAbstain = [];
 
-  const vetoEligible =
-    res.kind === 'GLOBAL_SANCTION' ||
-    res.kind === 'CONDEMN_AGGRESSION' ||
-    res.kind === 'IAEA_INSPECTION';
+  const vetoEligible = isVetoableResolution(res.kind);
+  res.isSecurityCouncilVetoable = vetoEligible;
+  const targetAnnexedCount = Object.values(room.minorNations).filter((m) => m.conqueredBy === res.target).length;
 
   for (const c of Object.values(room.countries)) {
     if (c.playerId !== null || c.isEliminated) continue;
@@ -946,68 +1433,89 @@ export function castAIVotesOnResolution(room: GameRoomState, res: UNResolution):
     const relToTarget = c.relations[res.target] ?? 0;
     const relToProposer = c.relations[res.proposer] ?? 0;
     const wasAttackedByTarget = c.lastAttackedBy === res.target;
+    const pledgedNoVeto = (c.unVetoPledgesTo?.[res.proposer] || 0) >= room.round;
 
-    // Smart P5 Veto Check (runs even if initial No vote was already seeded!)
-    if (c.isUNVetoMember && vetoEligible && !res.vetoedBy && !wasAttackedByTarget && c.id !== res.proposer) {
+    // Calibrated P5 Veto Check
+    if (
+      c.isUNVetoMember &&
+      vetoEligible &&
+      !res.vetoedBy &&
+      !wasAttackedByTarget &&
+      c.id !== res.proposer &&
+      !pledgedNoVeto
+    ) {
       let vetoReason: string | null = null;
+      const vetoCooldownReady = (c.lastVetoRound ?? -5) <= room.round - 2;
+
       if (c.id === res.target) {
-        vetoReason = `دفاع از حاکمیت ملی و منافع حیاتی ${c.nameFa}`;
-      } else if (c.allies.includes(res.target) || c.secretAllies?.includes(res.target)) {
-        vetoReason = `پیمان هم‌پیمانی راهبردی با ${target.nameFa}`;
-      } else if (c.coalitionId && c.coalitionId === target.coalitionId && relToTarget >= 20) {
-        vetoReason = `همبستگی بلوک ائتلافی در حمایت از ${target.nameFa}`;
-      } else if (relToTarget >= 45 && relToProposer <= 10) {
-        vetoReason = `مخالفت با فشار سیاسی بلوک رقیب علیه شریک راهبردی (${target.nameFa})`;
+        vetoReason = `دفاع مستقیم از حاکمیت ملی و منافع حیاتی ${c.nameFa}`;
       } else if (
-        res.kind === 'GLOBAL_SANCTION' &&
-        c.oilConsumption > c.oilProduction + 25 &&
-        target.oilProduction >= 90 &&
-        relToTarget >= 15
+        (c.allies.includes(res.target) || c.secretAllies?.includes(res.target)) &&
+        relToTarget >= 60 &&
+        vetoCooldownReady
       ) {
-        vetoReason = `حفاظت از امنیت واردات انرژی از ${target.nameFa}`;
+        // If target over-expanded aggressively or proposer is a good friend, P5 may abstain instead of burning a veto!
+        const restraintChance = (targetAnnexedCount >= 3 ? 0.35 : 0) + (relToProposer >= 40 ? 0.3 : 0);
+        if (Math.random() >= restraintChance) {
+          vetoReason = `پیمان هم‌پیمانی راهبردی با ${target.nameFa}`;
+        }
       }
 
       if (vetoReason) {
         res.votesYes = res.votesYes.filter((id) => id !== c.id);
+        res.votesAbstain = res.votesAbstain.filter((id) => id !== c.id);
         if (!res.votesNo.includes(c.id)) res.votesNo.push(c.id);
         res.vetoedBy = c.id;
         res.vetoReasonFa = vetoReason;
         res.status = 'VETOED';
+        c.lastVetoRound = room.round;
         continue;
       }
     }
 
-    if (res.votesYes.includes(c.id) || res.votesNo.includes(c.id)) continue;
+    if (res.votesYes.includes(c.id) || res.votesNo.includes(c.id) || res.votesAbstain.includes(c.id)) {
+      continue;
+    }
 
     if (res.kind === 'OPEC_OIL_CUT') {
       if (c.oilProduction > c.oilConsumption + 10) res.votesYes.push(c.id);
-      else res.votesNo.push(c.id);
+      else if (c.oilConsumption > c.oilProduction + 15) res.votesNo.push(c.id);
+      else res.votesAbstain.push(c.id);
       continue;
     }
     if (res.kind === 'OPEC_OIL_BOOST') {
-      if (c.oilConsumption > c.oilProduction) res.votesYes.push(c.id);
-      else res.votesNo.push(c.id);
+      if (c.oilConsumption > c.oilProduction + 10) res.votesYes.push(c.id);
+      else if (c.oilProduction > c.oilConsumption + 20) res.votesNo.push(c.id);
+      else res.votesAbstain.push(c.id);
       continue;
     }
     if (res.kind === 'EMERGENCY_AID_PACKAGE') {
-      if (relToTarget <= -35) res.votesNo.push(c.id);
-      else res.votesYes.push(c.id);
+      if (relToTarget <= -45) res.votesNo.push(c.id);
+      else if (relToTarget >= 0 || target.devastation >= 25) res.votesYes.push(c.id);
+      else res.votesAbstain.push(c.id);
       continue;
     }
 
-    if (c.id === res.target || c.allies.includes(res.target) || relToTarget >= 38) {
+    if (c.id === res.target || c.allies.includes(res.target) || relToTarget >= 42) {
       res.votesNo.push(c.id);
       continue;
     }
 
-    if (wasAttackedByTarget || relToTarget <= -25 || (relToProposer >= 35 && relToTarget < 15)) {
+    if (
+      wasAttackedByTarget ||
+      relToTarget <= -20 ||
+      (relToProposer >= 30 && relToTarget < 15) ||
+      (targetAnnexedCount >= 2 && relToTarget < 25)
+    ) {
       res.votesYes.push(c.id);
-    } else if (res.kind === 'CEASEFIRE_DEMAND') {
+    } else if (res.kind === 'CEASEFIRE_DEMAND' && (target.devastation >= 20 || relToProposer >= 0)) {
       res.votesYes.push(c.id);
-    } else if (relToProposer > relToTarget + 10) {
+    } else if (relToProposer > relToTarget + 18) {
       res.votesYes.push(c.id);
+    } else if (relToTarget > relToProposer + 20) {
+      res.votesNo.push(c.id);
     } else {
-      res.votesNo.push(c.id);
+      res.votesAbstain.push(c.id);
     }
   }
 }

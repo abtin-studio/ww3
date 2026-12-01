@@ -1,6 +1,6 @@
 {
   "name": "ww3-global-command",
-  "version": "6.0.0",
+  "version": "7.0.0",
   "private": true,
   "type": "module",
   "engines": {

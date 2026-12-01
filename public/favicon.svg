@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <radialGradient id="bgGrad" cx="50%" cy="40%" r="60%">
+      <stop offset="0%" stop-color="#0f2547"/>
+      <stop offset="65%" stop-color="#071124"/>
+      <stop offset="100%" stop-color="#030712"/>
+    </radialGradient>
+    <linearGradient id="goldRing" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fde68a"/>
+      <stop offset="45%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#22d3ee"/>
+    </linearGradient>
+    <linearGradient id="cyanArc" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.1"/>
+      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#fde68a"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#bgGrad)"/>
+  <rect x="2" y="2" width="60" height="60" rx="14" stroke="url(#goldRing)" stroke-opacity="0.38" stroke-width="1.5"/>
+  <!-- Outer Command Ring -->
+  <circle cx="32" cy="32" r="21" stroke="#38bdf8" stroke-opacity="0.24" stroke-width="1.2" stroke-dasharray="3 3"/>
+  <!-- Stylized Globe -->
+  <circle cx="32" cy="32" r="14" fill="#0b1d3a" stroke="url(#goldRing)" stroke-width="1.8"/>
+  <ellipse cx="32" cy="32" rx="6.5" ry="14" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.1"/>
+  <path d="M18.5 32H45.5" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.1"/>
+  <path d="M21 24.5C24.5 26 39.5 26 43 24.5" stroke="#38bdf8" stroke-opacity="0.35" stroke-width="1"/>
+  <path d="M21 39.5C24.5 38 39.5 38 43 39.5" stroke="#38bdf8" stroke-opacity="0.35" stroke-width="1"/>
+  <!-- Inclined Orbital Path -->
+  <ellipse cx="32" cy="32" rx="24" ry="8.5" transform="rotate(-26 32 32)" stroke="url(#cyanArc)" stroke-width="2"/>
+  <!-- Orbiting Satellite Node -->
+  <circle cx="51" cy="22.5" r="3" fill="#fde68a"/>
+  <circle cx="51" cy="22.5" r="5.5" fill="#fbbf24" fill-opacity="0.25"/>
+  <!-- Center Strategic Crown Star -->
+  <path d="M32 25.5L33.7 30.3L38.5 32L33.7 33.7L32 38.5L30.3 33.7L25.5 32L30.3 30.3L32 25.5Z" fill="#fde68a"/>
+</svg>

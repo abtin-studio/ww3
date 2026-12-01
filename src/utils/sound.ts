@@ -4,10 +4,15 @@ class TacticalAudio {
   private masterGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private muted: boolean = false;
+  private volume: number = 0.82;
 
   constructor() {
     try {
       this.muted = localStorage.getItem('ww3_muted') === '1';
+      const savedVol = Number(localStorage.getItem('madar_volume'));
+      if (!Number.isNaN(savedVol) && savedVol >= 0 && savedVol <= 1) {
+        this.volume = savedVol;
+      }
     } catch {
       this.muted = false;
     }
@@ -29,7 +34,7 @@ class TacticalAudio {
       this.compressor.release.value = 0.18;
 
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 0.88;
+      this.masterGain.gain.value = this.muted ? 0 : this.volume;
 
       this.masterGain.connect(this.compressor);
       this.compressor.connect(this.ctx.destination);
@@ -53,6 +58,9 @@ class TacticalAudio {
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+    if (this.masterGain) {
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.02);
+    }
     return {
       ctx: this.ctx,
       out: this.masterGain || this.ctx.destination,
@@ -64,12 +72,52 @@ class TacticalAudio {
     return this.muted;
   }
 
+  public isSoundEnabled(): boolean {
+    return !this.muted;
+  }
+
+  public getVolume(): number {
+    return this.volume;
+  }
+
+  public setVolume(v: number): number {
+    this.volume = Math.max(0, Math.min(1, v));
+    try {
+      localStorage.setItem('madar_volume', String(this.volume));
+    } catch {
+      // ignore
+    }
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.02);
+    }
+    return this.volume;
+  }
+
+  public getAudioDiagnostics(): {
+    state: string;
+    sampleRate: number;
+    baseLatencyMs: number | null;
+    enabled: boolean;
+    volumePct: number;
+  } {
+    return {
+      state: this.ctx?.state || 'uninitialized',
+      sampleRate: this.ctx?.sampleRate || 0,
+      baseLatencyMs: this.ctx && typeof this.ctx.baseLatency === 'number' ? Math.round(this.ctx.baseLatency * 1000) : null,
+      enabled: !this.muted,
+      volumePct: Math.round(this.volume * 100),
+    };
+  }
+
   public toggleMute(): boolean {
     this.muted = !this.muted;
     try {
       localStorage.setItem('ww3_muted', this.muted ? '1' : '0');
     } catch {
       // ignore
+    }
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.02);
     }
     return this.muted;
   }
@@ -440,6 +488,150 @@ class TacticalAudio {
       osc.start(start);
       osc.stop(start + 0.35);
     }
+  }
+
+  public playTabSwitch(): void {
+    const audio = this.ensureOut();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(420, t);
+    osc.frequency.exponentialRampToValueAtTime(620, t + 0.055);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.025, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0006, t + 0.065);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(t);
+    osc.stop(t + 0.07);
+  }
+
+  public playNotification(): void {
+    const audio = this.ensureOut();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const notes = [659.25, 987.77]; // E5 -> B5 soft diplomatic chime
+    notes.forEach((f, idx) => {
+      const start = ctx.currentTime + idx * 0.085;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, start);
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(0.048, start + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.0006, start + 0.24);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(start);
+      osc.stop(start + 0.25);
+    });
+  }
+
+  public playMissionComplete(): void {
+    const audio = this.ensureOut();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((f, idx) => {
+      const start = ctx.currentTime + idx * 0.07;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, start);
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(0.052, start + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.0006, start + 0.3);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(start);
+      osc.stop(start + 0.32);
+    });
+  }
+
+  public playCashEarned(): void {
+    const audio = this.ensureOut();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    [880, 1174.66].forEach((f, idx) => {
+      const start = ctx.currentTime + idx * 0.06;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, start);
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(0.04, start + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0006, start + 0.2);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(start);
+      osc.stop(start + 0.22);
+    });
+  }
+
+  public playTreatySigned(): void {
+    const audio = this.ensureOut();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    [440, 554.37, 659.25].forEach((f, idx) => {
+      const start = ctx.currentTime + idx * 0.055;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, start);
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(0.042, start + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0006, start + 0.34);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(start);
+      osc.stop(start + 0.36);
+    });
+  }
+
+  public playVetoStamp(): void {
+    const audio = this.ensureOut();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(160, t);
+    osc.frequency.exponentialRampToValueAtTime(52, t + 0.24);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(0.09, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0008, t + 0.28);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(t);
+    osc.stop(t + 0.3);
+  }
+
+  public playNavalHorn(): void {
+    const audio = this.ensureOut();
+    if (!audio) return;
+    const { ctx, out } = audio;
+    const t = ctx.currentTime;
+    [92, 138].forEach((f) => {
+      const osc = ctx.createOscillator();
+      const lp = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f, t);
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(340, t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.045, t + 0.06);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.55);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(out);
+      osc.start(t);
+      osc.stop(t + 0.58);
+    });
   }
 }
 

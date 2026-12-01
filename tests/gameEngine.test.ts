@@ -3,7 +3,9 @@ import { io as ClientSocket } from 'socket.io-client';
 import {
   castAIVotesOnResolution,
   evaluateAITradeOffer,
+  isVetoableResolution,
   processInteractiveAIChat,
+  runLivingWorldAITurn,
 } from '../server/aiNations';
 import {
   applyCreatorCheat,
@@ -12,11 +14,15 @@ import {
   executeAcceptedTrade,
   executeDiplomaticAction,
   executeFalseFlagSabotage,
+  executeMinorGovernanceAction,
+  executeSmartEconomicAction,
+  instantBuildInfra,
   instantEmergencyAction,
   instantLaunchSatellite,
   instantProduceWeapon,
   instantRespondFlashpoint,
   instantSellWeapon,
+  instantSetChokepoint,
   instantSpotTrade,
   instantUpgradeConstellation,
   instantUpgradeTrack,
@@ -29,10 +35,17 @@ import {
   resolveCurrentRound,
   respondStrategicRequest,
   sanitizeRoomForPlayer,
+  setCountryEconomicPolicy,
   updateRankingsAndDefcon,
 } from '../server/gameEngine';
 import { createAppServer } from '../server/index';
-import { computeEconomyProjection, evaluateMilitaryOpDetails } from '../shared/advisor';
+import {
+  computeEconomyProjection,
+  evaluateMilitaryOpDetails,
+  evaluateMinorOpDetails,
+  getMaxSpotSalesPerRound,
+  recomputeGlobalOilEquilibrium,
+} from '../shared/advisor';
 import { INFRASTRUCTURE_CATALOG, UPGRADE_TRACKS } from '../shared/realWorldData';
 
 const DEFAULT_SETTINGS = {
@@ -60,10 +73,12 @@ describe('WW3 Global Command v6.0 — 10 Doctrines, 4 Space Constellations, Smar
     expect(econ.infraUpkeepB).toBeGreaterThan(0);
     expect(econ.militaryUpkeepB).toBeGreaterThan(15);
 
-    // Spot sales capped at 2 per round by default
+    // Spot sales capped dynamically per country sovereignty/infra level
     room.countries.SA.oilReserve = 500;
-    expect(instantSpotTrade(room, 'SA', 'OIL', 'SELL').ok).toBe(true);
-    expect(instantSpotTrade(room, 'SA', 'OIL', 'SELL').ok).toBe(true);
+    const cap = getMaxSpotSalesPerRound(room.countries.SA);
+    for (let i = 0; i < cap; i++) {
+      expect(instantSpotTrade(room, 'SA', 'OIL', 'SELL').ok).toBe(true);
+    }
     expect(instantSpotTrade(room, 'SA', 'OIL', 'SELL').ok).toBe(false);
   });
 
@@ -304,7 +319,9 @@ describe('WW3 Global Command v6.0 — 10 Doctrines, 4 Space Constellations, Smar
     cn.infrastructure.POWER_PLANT = INFRASTRUCTURE_CATALOG.POWER_PLANT.maxLevel;
     expect(instantEmergencyAction(room, 'CN', 'REPAIR_GRID').ok).toBe(true);
     expect(executeDiplomaticAction(room, 'CN', 'BR', 'IMPROVE_RELATIONS').ok).toBe(true);
-    expect(processInteractiveAIChat(room, room.countries.FR, cn, 'سلام پیشنهاد صلح و دوستی داریم')).toContain('وزارت خارجه');
+    expect(
+      processInteractiveAIChat(room, room.countries.FR, cn, 'سلام پیشنهاد صلح و دوستی داریم').replyText
+    ).toContain('وزارت خارجه');
 
     expect(createCoalition(room, 'IR', 'اتحاد نوین').ok).toBe(true);
     const cid = ir.coalitionId!;
@@ -387,6 +404,325 @@ describe('WW3 Global Command v6.0 — 10 Doctrines, 4 Space Constellations, Smar
     } finally {
       oldTab.disconnect();
       refreshedTab?.disconnect();
+      stopTicker();
+      httpServer.close();
+    }
+  });
+});
+
+describe('Madar-e-Qodrat v7.0 — Oil Equilibrium, Chokepoint Locks, Skill Economy, Minor Governance, Contested War, UN Calibration & Telemetry', () => {
+  it('computes equilibrium oil price without upward drift and enforces 3-round chokepoint locks', () => {
+    const room = createNewRoomState('V7OIL', 'Oil Test', 'p1', 'Abtin', DEFAULT_SETTINGS);
+    room.phase = 'PLANNING';
+    room.players[0].countryId = 'IR';
+    room.countries.IR.playerId = 'p1';
+
+    const tensionBefore = room.market.globalTension;
+    for (let i = 0; i < 6; i++) recomputeGlobalOilEquilibrium(room);
+    const eqPrice = room.market.oilPriceUsd;
+    expect(room.market.oilTrendReasonFa).toBeTruthy();
+
+    expect(instantSetChokepoint(room, 'IR', 'BLOCKADED').ok).toBe(true);
+    const blockadedPrice = room.market.oilPriceUsd;
+    expect(blockadedPrice).toBeGreaterThan(eqPrice);
+
+    expect(instantSetChokepoint(room, 'IR', 'OPEN').ok).toBe(true);
+    expect(room.market.oilPriceUsd).toBeLessThan(blockadedPrice);
+    // Resetting tension back to initial and recomputing converges back without permanent upward drift
+    room.market.globalTension = tensionBefore;
+    for (let i = 0; i < 6; i++) recomputeGlobalOilEquilibrium(room);
+    expect(room.market.oilPriceUsd).toBe(eqPrice);
+
+    // Diplomatic chokepoint commitment locks AI from flipping back next round
+    room.countries.IR.playerId = null;
+    room.countries.US.playerId = 'p1';
+    room.chokepoints.HORMUZ.status = 'OPEN';
+    room.chokepoints.HORMUZ.lockedUntilRound = room.round + 3;
+    room.chokepoints.HORMUZ.agreedWith = 'US';
+    room.countries.IR.lastAttackedBy = 'US';
+    runLivingWorldAITurn(room);
+    expect(room.chokepoints.HORMUZ.status).toBe('OPEN');
+  });
+
+  it('rewards smart player economy choices, scarcity trading & real-time mission payouts', () => {
+    const room = createNewRoomState('V7ECON', 'Skill Econ', 'p1', 'Abtin', DEFAULT_SETTINGS);
+    room.phase = 'PLANNING';
+    const sa = room.countries.SA;
+    sa.playerId = 'p1';
+    sa.treasuryB = 300;
+    sa.oilReserve = 200;
+    sa.gasReserve = 120;
+    sa.economicTreaties = ['CN'];
+
+    expect(setCountryEconomicPolicy(room, 'SA', 'EXPORT_BLITZ').ok).toBe(true);
+    expect(setCountryEconomicPolicy(room, 'SA', 'BALANCED').ok).toBe(false); // 1 switch per round
+
+    const cashBefore = sa.treasuryB;
+    expect(executeSmartEconomicAction(room, 'SA', 'TRADE_CORRIDOR').ok).toBe(true);
+    expect(executeSmartEconomicAction(room, 'SA', 'SPECIAL_ENERGY_CARGO').ok).toBe(false); // 1/1 monthly cap
+    expect(sa.treasuryB).toBeGreaterThan(cashBefore);
+
+    sa.smartEconUsedThisRound = 0;
+    room.market.oilPriceUsd = 95;
+    const cashBeforeCargo = sa.treasuryB;
+    expect(executeSmartEconomicAction(room, 'SA', 'SPECIAL_ENERGY_CARGO').ok).toBe(true);
+    expect(sa.treasuryB).toBeGreaterThan(cashBeforeCargo);
+
+    // Scarcity AI trade valuation: scarce AI pays scarcity premium while saturated AI rejects same premium price
+    room.countries.JP.oilReserve = 25;
+    room.countries.JP.treasuryB = 300;
+    room.countries.JP.relations.SA = 25;
+    room.countries.RU.oilReserve = 350;
+    room.countries.RU.treasuryB = 300;
+    room.countries.RU.relations.SA = 25;
+    const scarceDecision = evaluateAITradeOffer(room, {
+      id: 'trd-sc',
+      round: room.round,
+      from: 'SA',
+      to: 'JP',
+      offerType: 'OIL',
+      amount: 50,
+      priceB: 27,
+      direction: 'SELL',
+      noteFa: 'نفت فوری',
+      status: 'PENDING',
+    });
+    const saturatedDecision = evaluateAITradeOffer(room, {
+      id: 'trd-sat',
+      round: room.round,
+      from: 'SA',
+      to: 'RU',
+      offerType: 'OIL',
+      amount: 50,
+      priceB: 27,
+      direction: 'SELL',
+      noteFa: 'نفت مازاد',
+      status: 'PENDING',
+    });
+    expect(scarceDecision.accepted).toBe(true);
+    expect(saturatedDecision.accepted).toBe(false);
+
+    // Real-time mission payout mid-round without resolveCurrentRound
+    sa.secretMissions[0] = {
+      id: 'm-rt',
+      kind: 'WELLFARE_PROSPERITY' as never,
+      categoryFa: 'اقتصاد',
+      icon: '🎯',
+      titleFa: 'آزمایش آنی',
+      descFa: 'فوری',
+      targetValue: 100,
+      currentValue: 80,
+      rewardCashB: 45,
+      rewardScore: 40,
+      rewardBuffFa: 'تست',
+      completed: false,
+      completedRound: null,
+      createdRound: room.round,
+    };
+    sa.secretMissions[0].kind = 'NATIONAL_RECONSTRUCTION';
+    sa.devastation = 2;
+    sa.powerGrid = 90; // 98 + 90 = 188 >= 100
+    const beforeCompleted = sa.completedMissionsCount;
+    const beforeTreasury = sa.treasuryB;
+    expect(instantBuildInfra(room, 'SA', 'POWER_PLANT').ok).toBe(true);
+    expect(sa.completedMissionsCount).toBeGreaterThanOrEqual(beforeCompleted + 1);
+    expect(sa.treasuryB).toBeGreaterThan(beforeTreasury);
+  });
+
+  it('unlocks Space constellations cleanly, grants live RECON intel & excludes AI satellite launches from replay', () => {
+    const room = createNewRoomState('V7SPC', 'Space Test', 'p1', 'Abtin', DEFAULT_SETTINGS);
+    room.phase = 'PLANNING';
+    const ir = room.countries.IR;
+    ir.playerId = 'p1';
+    ir.treasuryB = 600;
+    ir.upgrades.SPACE_ORBITAL = 2; // Lowered gate unlocks constellations at Lv.2!
+    ir.constellations.RECON_OPTICAL = 0;
+    ir.knownIntel = {};
+
+    const res = instantUpgradeConstellation(room, 'IR', 'RECON_OPTICAL');
+    expect(res.ok).toBe(true);
+    expect(Object.keys(ir.knownIntel).length).toBeGreaterThanOrEqual(2);
+
+    // Give AI cash so AI launches a constellation during prepareEndOfPlanning
+    room.countries.CN.treasuryB = 900;
+    room.countries.CN.upgrades.SPACE_ORBITAL = 5;
+    prepareEndOfPlanning(room);
+    resolveCurrentRound(room);
+
+    // Replay MUST include player IR space launch and MUST NOT include any AI SPACE_LAUNCH!
+    const aiSatReplays = room.lastRoundReplay.filter(
+      (ev) => ev.kind === 'SPACE_LAUNCH' && ev.attackerId && room.countries[ev.attackerId]?.playerId === null
+    );
+    expect(aiSatReplays.length).toBe(0);
+    expect(room.lastRoundReplay.some((ev) => ev.kind === 'SPACE_LAUNCH' && ev.attackerId === 'IR')).toBe(true);
+  });
+
+  it('enforces post-capture minor sovereignty guards, governance actions & contested multi-attacker clashes', () => {
+    const room = createNewRoomState('V7MIN', 'Minor War', 'p1', 'Abtin', {
+      ...DEFAULT_SETTINGS,
+      enableAINations: false,
+    });
+    room.phase = 'PLANNING';
+    const minorKey = Object.keys(room.minorNations)[0];
+    const minor = room.minorNations[minorKey];
+    const ir = room.countries.IR;
+    const us = room.countries.US;
+    ir.playerId = 'p1';
+    ir.treasuryB = 400;
+    ir.oilReserve = 200;
+    us.treasuryB = 400;
+    us.oilReserve = 200;
+
+    // 1. Owned minor blocks coup/conquest & supports governance actions
+    minor.conqueredBy = 'IR';
+    minor.occupationPct = 100;
+    minor.alignedWith = 'IR';
+    expect(evaluateMinorOpDetails(ir, minor, 'COVERT_COUP', room.countries, room.minorNations).canExecute).toBe(false);
+    expect(evaluateMinorOpDetails(ir, minor, 'CONQUER_ANNEX', room.countries, room.minorNations).canExecute).toBe(false);
+
+    const prevGdp = minor.gdpB;
+    const prevGarr = minor.garrisonPower;
+    expect(executeMinorGovernanceAction(room, 'IR', minorKey, 'DEVELOP_TERRITORY').ok).toBe(true);
+    expect(minor.gdpB).toBeGreaterThan(prevGdp);
+    expect(executeMinorGovernanceAction(room, 'IR', minorKey, 'FORTIFY_GARRISON').ok).toBe(true);
+    expect(minor.garrisonPower).toBeGreaterThan(prevGarr);
+    expect(executeMinorGovernanceAction(room, 'IR', minorKey, 'GRANT_AUTONOMY').ok).toBe(true);
+    expect(minor.conqueredBy).toBeNull();
+    expect(minor.alignedWith).toBe('IR');
+
+    // 2. Contested simultaneous rival conquest produces direct clash without corrupted double-owner
+    minor.alignedWith = null;
+    minor.occupierId = null;
+    minor.occupationPct = 0;
+    minor.garrisonPower = 35;
+    ir.allies = [];
+    us.allies = [];
+    expect(
+      queuePlayerOrder(room, 'IR', { kind: 'MINOR_NATION_OPERATION', targetMinorId: minorKey, minorOpType: 'CONQUER_ANNEX' }).ok
+    ).toBe(true);
+    expect(
+      queuePlayerOrder(room, 'US', { kind: 'MINOR_NATION_OPERATION', targetMinorId: minorKey, minorOpType: 'CONQUER_ANNEX' }).ok
+    ).toBe(true);
+    resolveCurrentRound(room);
+    expect(room.battles.some((b) => b.opTitleFa.includes('رقابت نظامی همزمان'))).toBe(true);
+  });
+
+  it('proposes AI UN resolutions for next PLANNING round, scopes vetoes, calibrates P5 veto rate & honors UN_VETO_PLEDGE', () => {
+    const room = createNewRoomState('V7UN', 'UN Calib', 'p1', 'Abtin', DEFAULT_SETTINGS);
+    room.phase = 'PLANNING';
+    room.countries.RU.relations.IR = 60;
+    room.countries.CN.relations.IR = 55;
+    room.countries.US.relations.KP = -85;
+    room.countries.KP.devastation = 45;
+    room.countries.IR.gdpB = 2600;
+    room.countries.IR.devastation = 5;
+
+    // After resolveCurrentRound advances round 1 -> 2, AI proposes an ACTIVE resolution visible in PLANNING!
+    resolveCurrentRound(room);
+    expect(room.round).toBe(2);
+    expect(room.resolutions.some((r) => r.status === 'ACTIVE')).toBe(true);
+
+    // Non-vetoable General Assembly vs Vetoable Security Council
+    expect(isVetoableResolution('CONDEMN_AGGRESSION')).toBe(false);
+    expect(isVetoableResolution('OPEC_OIL_CUT')).toBe(false);
+    expect(isVetoableResolution('ARMS_EMBARGO')).toBe(true);
+    expect(isVetoableResolution('GLOBAL_SANCTION')).toBe(true);
+
+    // UN_VETO_PLEDGE blocks US from vetoing BR's resolution
+    room.countries.US.unVetoPledgesTo = { BR: room.round + 3 };
+    room.countries.IL.relations.US = 80;
+    const pledgedRes = {
+      id: 'un-pledge-test',
+      round: room.round,
+      proposer: 'BR' as const,
+      target: 'IL' as const,
+      kind: 'GLOBAL_SANCTION' as const,
+      committeeFa: 'شورای امنیت',
+      titleFa: 'تحریم آزمایشی',
+      effectSummaryFa: 'تست',
+      votesYes: ['BR' as const],
+      votesNo: [],
+      votesAbstain: [],
+      isSecurityCouncilVetoable: true,
+      vetoedBy: null,
+      vetoReasonFa: null,
+      status: 'ACTIVE' as const,
+    };
+    castAIVotesOnResolution(room, pledgedRes);
+    expect(pledgedRes.vetoedBy).not.toBe('US');
+
+    // Statistical calibration: neutral resolution veto rate is far below old 90% bug
+    let vetoCount = 0;
+    const trials = 30;
+    for (let i = 0; i < trials; i++) {
+      for (const p5 of ['US', 'RU', 'CN', 'GB', 'FR'] as const) {
+        room.countries[p5].lastVetoRound = 0;
+        room.countries[p5].relations.KR = 0;
+      }
+      const res = {
+        id: `un-cal-${i}`,
+        round: 5,
+        proposer: 'DE' as const,
+        target: 'KR' as const,
+        kind: 'ARMS_EMBARGO' as const,
+        committeeFa: 'شورای امنیت',
+        titleFa: 'تست کالیبراسیون',
+        effectSummaryFa: 'تست',
+        votesYes: ['DE' as const],
+        votesNo: [],
+        votesAbstain: [],
+        isSecurityCouncilVetoable: true,
+        vetoedBy: null,
+        vetoReasonFa: null,
+        status: 'ACTIVE' as const,
+      };
+      castAIVotesOnResolution(room, res);
+      if ((res.status as string) === 'VETOED') vetoCount++;
+    }
+    expect(vetoCount).toBeLessThanOrEqual(Math.round(trials * 0.55));
+  });
+
+  it('emits live room:notify events & responds to sys:ping telemetry', async () => {
+    const { httpServer, stopTicker } = createAppServer();
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = httpServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 3998;
+    const url = `http://127.0.0.1:${port}`;
+
+    const c1 = ClientSocket(url, { transports: ['websocket'] });
+    const c2 = ClientSocket(url, { transports: ['websocket'] });
+
+    try {
+      const createRes = await new Promise<{ ok: boolean; roomCode?: string }>((resolve) =>
+        c1.emit(
+          'lobby:create',
+          { playerId: 'p1', playerName: 'Commander1', settings: { gameMode: 'MULTI', maxRounds: 20 } },
+          resolve
+        )
+      );
+      const code = createRes.roomCode!;
+      await new Promise((r) => c2.emit('lobby:join', { roomCode: code, playerId: 'p2', playerName: 'Commander2' }, r));
+      await new Promise((r) => c1.emit('lobby:select_role', { countryId: 'IR' }, r));
+      await new Promise((r) => c2.emit('lobby:select_role', { countryId: 'TR' }, r));
+      await new Promise((r) => c1.emit('lobby:start', r));
+
+      const pingAck = await new Promise<{ serverTs: number; uptimeSec: number; activeRooms: number }>((resolve) =>
+        c1.emit('sys:ping', Date.now(), resolve)
+      );
+      expect(pingAck.serverTs).toBeGreaterThan(0);
+      expect(pingAck.activeRooms).toBeGreaterThanOrEqual(1);
+
+      const notifyPromise = new Promise<{ kind: string; titleFa: string }>((resolve) => {
+        c2.on('room:notify', (ev) => {
+          if (ev.kind === 'CHAT_DIRECT') resolve(ev);
+        });
+      });
+      c1.emit('game:send_chat', { channel: 'DIRECT', toCountry: 'TR', text: 'سلام همسایه!' });
+      const ntf = await notifyPromise;
+      expect(ntf.kind).toBe('CHAT_DIRECT');
+    } finally {
+      c1.disconnect();
+      c2.disconnect();
       stopTicker();
       httpServer.close();
     }

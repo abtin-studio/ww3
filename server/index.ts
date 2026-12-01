@@ -7,6 +7,7 @@ import path from 'node:path';
 import { Server, Socket } from 'socket.io';
 import {
   evaluateAITradeOffer,
+  isVetoableResolution,
   processInteractiveAIChat,
   seedInitialAIStancesOnResolution,
 } from './aiNations.js';
@@ -22,6 +23,8 @@ import {
   executeAcceptedTrade,
   executeDiplomaticAction,
   executeFalseFlagSabotage,
+  executeMinorGovernanceAction,
+  executeSmartEconomicAction,
   instantBuildInfra,
   instantEmergencyAction,
   instantLaunchSatellite,
@@ -33,6 +36,7 @@ import {
   instantSpotTrade,
   instantUpgradeConstellation,
   instantUpgradeTrack,
+  inviteToCoalition,
   joinCoalition,
   leaveCoalition,
   prepareEndOfPlanning,
@@ -44,6 +48,7 @@ import {
   resolveCurrentRound,
   respondStrategicRequest,
   sanitizeRoomForPlayer,
+  setCountryEconomicPolicy,
   updateRankingsAndDefcon,
   verifyCreatorKey,
 } from './gameEngine.js';
@@ -52,20 +57,26 @@ import {
   AlertPosture,
   ChokepointId,
   ChokepointStatus,
+  CoalitionDoctrine,
   CountryId,
   CovertOpType,
   CreatorCheatPayload,
   DifficultyLevel,
   DiplomaticActionKind,
+  EconomicPolicy,
   EmergencyActionKind,
+  FalseFlagScenario,
   GameMode,
+  GameNotificationEvent,
   GameRoomState,
   GameSettings,
   InfrastructureType,
   MilitaryOpType,
+  MinorGovernanceAction,
   MinorNationOpType,
   RequestLeverageMode,
   ResolutionKind,
+  SmartEconomicActionKind,
   SpaceConstellationId,
   StrategicRequestKind,
   StrikeTargetSector,
@@ -131,8 +142,75 @@ export function createAppServer() {
     return { sess, room, player };
   }
 
+  const prevCompletedMissions = new Map<string, number>();
+  const seenResolutionIds = new Map<string, Set<string>>();
+
+  function emitNotifyToCountry(
+    room: GameRoomState,
+    targetCountryId: CountryId,
+    partial: Omit<GameNotificationEvent, 'id' | 'timestamp'>
+  ): void {
+    const socketsInRoom = io.sockets.adapter.rooms.get(room.roomCode);
+    if (!socketsInRoom) return;
+    const ev: GameNotificationEvent = {
+      ...partial,
+      id: uid('ntf'),
+      timestamp: Date.now(),
+    };
+    for (const sockId of socketsInRoom) {
+      const sess = socketSession.get(sockId);
+      const sock = io.sockets.sockets.get(sockId);
+      if (!sock || !sess) continue;
+      const p = room.players.find((x) => x.id === sess.playerId);
+      if (p?.countryId === targetCountryId) {
+        sock.emit('room:notify', ev);
+      }
+    }
+  }
+
   function broadcastRoom(room: GameRoomState): void {
     store.scheduleSave();
+    // Detect real-time mission completions for human players
+    for (const c of Object.values(room.countries)) {
+      if (c.playerId === null || c.isEliminated) continue;
+      const key = `${room.roomCode}:${c.id}`;
+      const prev = prevCompletedMissions.get(key);
+      const curr = c.completedMissionsCount || 0;
+      if (prev !== undefined && curr > prev) {
+        emitNotifyToCountry(room, c.id, {
+          kind: 'MISSION_COMPLETE',
+          titleFa: '🎯 ماموریت راهبردی در لحظه تکمیل شد!',
+          bodyFa: `پاداش نقدی و امتیاز ماموریت فوراً به خزانه ${c.nameFa} واریز گردید و ماموریت جدید صادر شد.`,
+        });
+      }
+      prevCompletedMissions.set(key, curr);
+    }
+
+    // Detect newly proposed ACTIVE UN resolutions (e.g. AI round-start proposals)
+    let seenSet = seenResolutionIds.get(room.roomCode);
+    if (!seenSet) {
+      seenSet = new Set(room.resolutions.map((r) => r.id));
+      seenResolutionIds.set(room.roomCode, seenSet);
+    } else {
+      for (const r of room.resolutions) {
+        if (!seenSet.has(r.id)) {
+          seenSet.add(r.id);
+          if (r.status === 'ACTIVE') {
+            const proposerName = room.countries[r.proposer]?.nameFa || r.proposer;
+            for (const p of room.players) {
+              if (!p.countryId || p.countryId === r.proposer) continue;
+              emitNotifyToCountry(room, p.countryId, {
+                kind: 'UN_RESOLUTION',
+                fromCountry: r.proposer,
+                titleFa: `⚖️ قطعنامه جدید در ${r.committeeFa}`,
+                bodyFa: `${proposerName}: ${r.titleFa}`,
+              });
+            }
+          }
+        }
+      }
+    }
+
     const socketsInRoom = io.sockets.adapter.rooms.get(room.roomCode);
     if (!socketsInRoom) return;
     for (const sockId of socketsInRoom) {
@@ -198,7 +276,7 @@ export function createAppServer() {
   }
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, version: '6.0.0', uptime: process.uptime() });
+    res.json({ ok: true, version: '7.0.0', uptime: process.uptime(), activeRooms: Array.from(store.values()).length });
   });
 
   io.on('connection', (socket: Socket) => {
@@ -677,7 +755,7 @@ export function createAppServer() {
     socket.on(
       'game:false_flag_sabotage',
       (
-        payload: { targetCountry: CountryId; thirdCountry: CountryId },
+        payload: { targetCountry: CountryId; thirdCountry: CountryId; scenario?: FalseFlagScenario },
         cb?: (res: { ok: boolean; messageFa?: string; errorFa?: string }) => void
       ) => {
         const ctx = getActiveContext(socket.id);
@@ -686,7 +764,8 @@ export function createAppServer() {
           ctx.room,
           ctx.player.countryId,
           payload.targetCountry,
-          payload.thirdCountry
+          payload.thirdCountry,
+          payload.scenario || 'BORDER_INCIDENT'
         );
         broadcastRoom(ctx.room);
         cb?.(res);
@@ -709,7 +788,58 @@ export function createAppServer() {
         const ctx = getActiveContext(socket.id);
         if (!ctx?.player.countryId) return;
         const res = proposeStrategicRequest(ctx.room, ctx.player.countryId, payload);
+        if (res.ok && res.status === 'PENDING' && ctx.room.countries[payload.targetCountry]?.playerId !== null) {
+          const fromC = ctx.room.countries[ctx.player.countryId];
+          emitNotifyToCountry(ctx.room, payload.targetCountry, {
+            kind: 'STRATEGIC_REQUEST',
+            fromCountry: ctx.player.countryId,
+            titleFa: `📜 درخواست رسمی جدید از ${fromC?.nameFa || ctx.player.countryId}`,
+            bodyFa: 'یک یادداشت دیپلماتیک/درخواست راهبردی منتظر پاسخ شما در پنل دیپلماسی است.',
+          });
+        }
         broadcastRoom(ctx.room);
+        cb?.(res);
+      }
+    );
+
+    socket.on(
+      'game:set_economic_policy',
+      (
+        policy: EconomicPolicy,
+        cb?: (res: { ok: boolean; messageFa?: string; errorFa?: string }) => void
+      ) => {
+        const ctx = getActiveContext(socket.id);
+        if (!ctx?.player.countryId) return;
+        const res = setCountryEconomicPolicy(ctx.room, ctx.player.countryId, policy);
+        if (res.ok) broadcastRoom(ctx.room);
+        cb?.(res);
+      }
+    );
+
+    socket.on(
+      'game:smart_econ_action',
+      (
+        kind: SmartEconomicActionKind,
+        cb?: (res: { ok: boolean; messageFa?: string; errorFa?: string }) => void
+      ) => {
+        const ctx = getActiveContext(socket.id);
+        if (!ctx?.player.countryId) return;
+        const res = executeSmartEconomicAction(ctx.room, ctx.player.countryId, kind);
+        if (res.ok) broadcastRoom(ctx.room);
+        cb?.(res);
+      }
+    );
+
+    socket.on(
+      'game:minor_governance',
+      (
+        payload: { minorId: string; action: MinorGovernanceAction },
+        cb?: (res: { ok: boolean; messageFa?: string; errorFa?: string }) => void
+      ) => {
+        const ctx = getActiveContext(socket.id);
+        if (!ctx?.player.countryId) return;
+        const res = executeMinorGovernanceAction(ctx.room, ctx.player.countryId, payload.minorId, payload.action);
+        if (res.ok) broadcastRoom(ctx.room);
         cb?.(res);
       }
     );
@@ -847,11 +977,41 @@ export function createAppServer() {
     // === COALITIONS ===
     socket.on(
       'game:create_coalition',
-      (nameFa: string, cb?: (res: { ok: boolean; messageFa?: string; errorFa?: string }) => void) => {
+      (
+        payload: string | { nameFa: string; doctrine?: CoalitionDoctrine },
+        cb?: (res: { ok: boolean; messageFa?: string; errorFa?: string }) => void
+      ) => {
         const ctx = getActiveContext(socket.id);
         if (!ctx?.player.countryId) return;
-        const res = createCoalition(ctx.room, ctx.player.countryId, nameFa);
+        const nameFa = typeof payload === 'string' ? payload : payload.nameFa;
+        const doctrine = typeof payload === 'string' ? 'DEFENSE_NATO' : payload.doctrine || 'DEFENSE_NATO';
+        const res = createCoalition(ctx.room, ctx.player.countryId, nameFa, doctrine);
         if (res.ok) broadcastRoom(ctx.room);
+        cb?.(res);
+      }
+    );
+
+    socket.on(
+      'game:invite_coalition',
+      (
+        targetCountry: CountryId,
+        cb?: (res: { ok: boolean; messageFa?: string; errorFa?: string; coalitionName?: string }) => void
+      ) => {
+        const ctx = getActiveContext(socket.id);
+        if (!ctx?.player.countryId) return;
+        const res = inviteToCoalition(ctx.room, ctx.player.countryId, targetCountry);
+        if (res.ok) {
+          const fromC = ctx.room.countries[ctx.player.countryId];
+          if (ctx.room.countries[targetCountry]?.playerId !== null) {
+            emitNotifyToCountry(ctx.room, targetCountry, {
+              kind: 'COALITION_INVITE',
+              fromCountry: ctx.player.countryId,
+              titleFa: `🏛️ دعوت‌نامه ائتلاف از سوی ${fromC?.nameFa || ctx.player.countryId}`,
+              bodyFa: `دعوت رسمی برای پیوستن به «${res.coalitionName || 'ائتلاف جدید'}» برای شما ارسال شد.`,
+            });
+          }
+          broadcastRoom(ctx.room);
+        }
         cb?.(res);
       }
     );
@@ -983,6 +1143,33 @@ export function createAppServer() {
           text: cleanText,
         });
         if (room.messages.length > 150) room.messages.shift();
+        if (effectiveChannel === 'DIRECT' && payload.toCountry && room.countries[payload.toCountry]?.playerId !== null) {
+          emitNotifyToCountry(room, payload.toCountry, {
+            kind: 'CHAT_DIRECT',
+            fromCountry,
+            titleFa: `💬 پیام مستقیم از ${senderCountryObj?.nameFa || 'راوی'}`,
+            bodyFa: cleanText,
+          });
+        } else if (effectiveChannel === 'GM_WHISPER' && payload.toCountry && room.countries[payload.toCountry]?.playerId !== null) {
+          emitNotifyToCountry(room, payload.toCountry, {
+            kind: 'CHAT_DIRECT',
+            fromCountry: 'GM',
+            titleFa: '🎙️ پیام محرمانه راوی کل جهان',
+            bodyFa: cleanText,
+          });
+        } else if (effectiveChannel === 'COALITION' && senderCountryObj?.coalitionId) {
+          const coal = room.coalitions[senderCountryObj.coalitionId];
+          for (const mId of coal?.members || []) {
+            if (mId !== senderCountryObj.id && room.countries[mId]?.playerId !== null) {
+              emitNotifyToCountry(room, mId, {
+                kind: 'CHAT_COALITION',
+                fromCountry: senderCountryObj.id,
+                titleFa: `🛡️ پیام در اتاق ائتلاف (${senderCountryObj.nameFa})`,
+                bodyFa: cleanText,
+              });
+            }
+          }
+        }
         broadcastRoom(room);
 
         if (
@@ -1002,7 +1189,7 @@ export function createAppServer() {
             const latestSender = latestRoom.countries[senderId];
             if (!targetAI || !latestSender || targetAI.isEliminated || targetAI.playerId !== null) return;
 
-            const replyText = processInteractiveAIChat(latestRoom, targetAI, latestSender, cleanText);
+            const outcome = processInteractiveAIChat(latestRoom, targetAI, latestSender, cleanText);
             latestRoom.messages.push({
               id: uid('ai-reply'),
               timestamp: Date.now(),
@@ -1010,11 +1197,53 @@ export function createAppServer() {
               fromCountry: targetAI.id,
               fromName: `${targetAI.nameFa} (وزارت خارجه)`,
               toCountry: latestSender.id,
-              text: replyText,
+              text: outcome.replyText,
             });
             if (latestRoom.messages.length > 150) latestRoom.messages.shift();
+
+            emitNotifyToCountry(latestRoom, latestSender.id, {
+              kind: 'CHAT_DIRECT',
+              fromCountry: targetAI.id,
+              titleFa: `🏛️ پاسخ فوری وزارت خارجه ${targetAI.nameFa}`,
+              bodyFa: outcome.replyText,
+            });
+
+            if (outcome.generatedTrade) {
+              const generatedOffer: TradeOffer = {
+                id: uid('trd-ai'),
+                round: latestRoom.round,
+                from: targetAI.id,
+                to: latestSender.id,
+                offerType: outcome.generatedTrade.offerType,
+                amount: outcome.generatedTrade.amount,
+                weaponId: outcome.generatedTrade.weaponId,
+                priceB: outcome.generatedTrade.priceB,
+                direction: outcome.generatedTrade.direction,
+                noteFa: outcome.generatedTrade.noteFa,
+                status: 'PENDING',
+              };
+              latestRoom.trades.unshift(generatedOffer);
+              if (latestRoom.trades.length > 50) latestRoom.trades.length = 50;
+              emitNotifyToCountry(latestRoom, latestSender.id, {
+                kind: 'TRADE_OFFER',
+                fromCountry: targetAI.id,
+                titleFa: `📜 پیش‌نویس قرارداد جدید از ${targetAI.nameFa}!`,
+                bodyFa: outcome.generatedTrade.noteFa,
+              });
+            }
+
+            if (outcome.generatedInviteCoalitionId) {
+              const coal = latestRoom.coalitions[outcome.generatedInviteCoalitionId];
+              emitNotifyToCountry(latestRoom, latestSender.id, {
+                kind: 'COALITION_INVITE',
+                fromCountry: targetAI.id,
+                titleFa: `🏛️ دعوت به ائتلاف «${coal?.nameFa || 'ائتلاف منطقه‌ای'}»`,
+                bodyFa: `${targetAI.nameFa} رسماً شما را به ائتلاف دعوت کرد — از بخش ائتلاف‌ها بپیوندید.`,
+              });
+            }
+
             broadcastRoom(latestRoom);
-          }, 550);
+          }, 520);
         }
       }
     );
@@ -1083,6 +1312,13 @@ export function createAppServer() {
 
         room.trades.unshift(offer);
         if (room.trades.length > 50) room.trades.length = 50;
+        const fromCountry = room.countries[player.countryId!];
+        emitNotifyToCountry(room, payload.to, {
+          kind: 'TRADE_OFFER',
+          fromCountry: player.countryId!,
+          titleFa: `🤝 پیشنهاد جدید از ${fromCountry?.nameFa || player.countryId}`,
+          bodyFa: offer.noteFa || `پیشنهاد ${offer.offerType} ($${offer.priceB}B) — در پنل دیپلماسی بررسی کنید.`,
+        });
         broadcastRoom(room);
         cb?.({
           ok: true,
@@ -1182,6 +1418,7 @@ export function createAppServer() {
         }
 
         const spec = createResolutionSpec(proposer, target, payload.kind);
+        const vetoable = isVetoableResolution(payload.kind);
         const newRes = {
           id: uid('un'),
           round: room.round,
@@ -1193,6 +1430,8 @@ export function createAppServer() {
           effectSummaryFa: spec.effectSummaryFa,
           votesYes: [proposer.id] as CountryId[],
           votesNo: [] as CountryId[],
+          votesAbstain: [] as CountryId[],
+          isSecurityCouncilVetoable: vetoable,
           vetoedBy: null,
           vetoReasonFa: null,
           status: 'ACTIVE' as const,
@@ -1206,7 +1445,7 @@ export function createAppServer() {
 
     socket.on(
       'game:vote_un_resolution',
-      (payload: { resolutionId: string; vote: 'YES' | 'NO' | 'VETO' }) => {
+      (payload: { resolutionId: string; vote: 'YES' | 'NO' | 'ABSTAIN' | 'VETO' }) => {
         const ctx = getActiveContext(socket.id);
         if (!ctx?.player.countryId) return;
         const { room, player } = ctx;
@@ -1217,21 +1456,38 @@ export function createAppServer() {
 
         res.votesYes = res.votesYes.filter((id) => id !== c.id);
         res.votesNo = res.votesNo.filter((id) => id !== c.id);
+        res.votesAbstain = (res.votesAbstain || []).filter((id) => id !== c.id);
 
-        const vetoAllowed =
-          c.isUNVetoMember &&
-          (res.kind === 'GLOBAL_SANCTION' || res.kind === 'CONDEMN_AGGRESSION' || res.kind === 'IAEA_INSPECTION');
+        const vetoAllowed = c.isUNVetoMember && isVetoableResolution(res.kind);
 
         if (payload.vote === 'VETO' && vetoAllowed) {
           res.votesNo.push(c.id);
           res.vetoedBy = c.id;
+          res.vetoReasonFa = `وتوی مستقیم توسط نماینده دائم ${c.nameFa}`;
           res.status = 'VETOED';
         } else if (payload.vote === 'YES') {
           res.votesYes.push(c.id);
+        } else if (payload.vote === 'ABSTAIN') {
+          res.votesAbstain.push(c.id);
         } else {
           res.votesNo.push(c.id);
         }
         broadcastRoom(room);
+      }
+    );
+
+    socket.on(
+      'sys:ping',
+      (
+        clientTs: number,
+        ack?: (res: { clientTs: number; serverTs: number; uptimeSec: number; activeRooms: number }) => void
+      ) => {
+        ack?.({
+          clientTs: Number(clientTs) || Date.now(),
+          serverTs: Date.now(),
+          uptimeSec: Math.round(process.uptime()),
+          activeRooms: Array.from(store.values()).length,
+        });
       }
     );
 
@@ -1455,6 +1711,6 @@ if (isDirectRun) {
   const PORT = Number(process.env.PORT) || 3001;
   const { httpServer } = createAppServer();
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`🌍 WW3 Global Command v4.0 online on http://localhost:${PORT}`);
+    console.log(`🛰️ مدار قدرت ۷.۰ (Strategic Global Command) online on http://localhost:${PORT}`);
   });
 }

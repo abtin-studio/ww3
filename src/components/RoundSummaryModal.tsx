@@ -1,211 +1,166 @@
 import React from 'react';
-import { CheckCircle2, XCircle, ShieldAlert, TrendingUp, Globe2, ArrowLeft, EyeOff, Film } from 'lucide-react';
 import { GameRoomState, RoundSummaryForCountry } from '../../shared/types';
-import { sound } from '../utils/sound';
 import { CountryFlag } from './CountryFlag';
 
-interface RoundSummaryModalProps {
-  room: GameRoomState;
+interface Props {
+  room?: GameRoomState;
   summary: RoundSummaryForCountry;
   hasReplay?: boolean;
   onRewatchReplay?: () => void;
-  onDismiss: () => void;
+  onDismiss?: () => void;
+  onAcknowledge?: () => void;
 }
 
-export const RoundSummaryModal: React.FC<RoundSummaryModalProps> = ({
-  room,
+export const RoundSummaryModal: React.FC<Props> = ({
   summary,
-  hasReplay,
+  hasReplay = false,
   onRewatchReplay,
   onDismiss,
+  onAcknowledge,
 }) => {
-  const totalCashEarned = summary.netIncomeB + summary.autoSoldOilB;
+  // Fix double-counting: netIncomeB ALREADY includes energyExportRevenueB (autoSoldOilB)!
+  const totalNetCash = summary.netIncomeB;
+  const handleClose = onDismiss || onAcknowledge || (() => {});
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-5">
-      <div className="w-full max-w-2xl max-h-[90vh] glass-panel rounded-3xl flex flex-col overflow-hidden animate-panel-in">
-        {/* Header */}
-        <div className="px-5 py-4 bg-gradient-to-l from-emerald-950/70 via-[#0a162c] to-[#081020] border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-4 animate-panel-in"
+      dir="rtl"
+    >
+      <div className="glass-panel rounded-3xl max-w-2xl w-full p-5 sm:p-6 space-y-4 border border-cyan-500/35 shadow-2xl max-h-[88vh] overflow-y-auto">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
           <div>
-            <span className="text-[11px] font-bold text-emerald-400">
-              گزارش رسمی پایان ماه {summary.roundResolved}
-            </span>
-            <h2 className="text-lg sm:text-xl font-black text-white mt-0.5">
-              📊 خلاصه عملکرد و تحولات {summary.monthLabelFa}
+            <h2 className="text-lg font-black text-white">
+              📊 گزارش جامع پایان ماه {summary.roundResolved} ({summary.monthLabelFa})
             </h2>
+            <p className="text-xs text-slate-400 mt-0.5">خلاصه تحولات اقتصادی، نظامی و ژئوپولیتیک کشور شما</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             {hasReplay && onRewatchReplay && (
               <button
                 type="button"
-                onClick={() => {
-                  sound.playClick();
-                  onRewatchReplay();
-                }}
-                className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/50 text-rose-200 text-xs font-black flex items-center gap-1.5"
+                onClick={onRewatchReplay}
+                className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-xs font-extrabold text-white"
               >
-                <Film className="w-3.5 h-3.5" /> پخش مجدد نبردها
+                🎬 بازپخش نبردها
               </button>
             )}
-            <span className="px-3 py-1 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-300 font-mono text-xs font-bold">
-              نفت جهانی: ${room.market.oilPriceUsd}
-            </span>
+            <button
+              type="button"
+              onClick={handleClose}
+              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-extrabold text-white"
+            >
+              تایید و ادامه ✕
+            </button>
           </div>
         </div>
 
-        <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
-          {/* 1. National Economy, Food/Water & Stability Delta */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
-            <div className="p-2.5 rounded-2xl bg-[#0b162b] border border-slate-800">
-              <div className="text-[10px] text-slate-400">درآمد خالص + فروش</div>
-              <div
-                className={`text-sm sm:text-base font-black font-mono mt-0.5 ${
-                  totalCashEarned >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                }`}
-              >
-                {totalCashEarned >= 0 ? `+$${totalCashEarned}B` : `-$${Math.abs(totalCashEarned)}B`}
-              </div>
+        {/* Economy & Stability Summary Cards */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="glass-card rounded-xl p-3 text-center">
+            <div className="text-[10px] text-slate-400">تغییر خالص خزانه</div>
+            <div
+              className={`text-sm font-black tabular-nums mt-0.5 ${
+                totalNetCash >= 0 ? 'text-emerald-300' : 'text-rose-300'
+              }`}
+            >
+              {totalNetCash >= 0 ? `+$${totalNetCash}B` : `-$${Math.abs(totalNetCash)}B`}
             </div>
-
-            <div className="p-2.5 rounded-2xl bg-[#0b162b] border border-slate-800">
-              <div className="text-[10px] text-slate-400">تراز نفت / غذا / آب</div>
-              <div className="text-xs font-bold font-mono text-amber-200 mt-1">
-                🛢️{summary.netOilDelta >= 0 ? `+${summary.netOilDelta}` : summary.netOilDelta} • 🌾
-                {summary.netFoodDelta >= 0 ? `+${summary.netFoodDelta}` : summary.netFoodDelta} • 💧
-                {summary.netWaterDelta >= 0 ? `+${summary.netWaterDelta}` : summary.netWaterDelta}
+            {summary.autoSoldOilB > 0 && (
+              <div className="text-[9px] text-amber-300 mt-0.5">
+                شامل +${summary.autoSoldOilB}B صادرات انرژی
               </div>
-            </div>
-
-            <div className="p-2.5 rounded-2xl bg-[#0b162b] border border-slate-800">
-              <div className="text-[10px] text-slate-400">تغییر رضایت مردم</div>
-              <div
-                className={`text-sm sm:text-base font-black font-mono mt-0.5 ${
-                  summary.approvalDelta >= 0 ? 'text-cyan-300' : 'text-rose-400'
-                }`}
-              >
-                {summary.approvalDelta >= 0 ? `+${summary.approvalDelta}٪` : `${summary.approvalDelta}٪`}
-              </div>
-            </div>
-
-            <div className="p-2.5 rounded-2xl bg-[#0b162b] border border-slate-800">
-              <div className="text-[10px] text-slate-400">تغییر ویرانی کشور</div>
-              <div
-                className={`text-sm sm:text-base font-black font-mono mt-0.5 ${
-                  summary.devastationDelta <= 0 ? 'text-emerald-300' : 'text-rose-400'
-                }`}
-              >
-                {summary.devastationDelta > 0 ? `+${summary.devastationDelta}٪` : `${summary.devastationDelta}٪`}
-              </div>
+            )}
+          </div>
+          <div className="glass-card rounded-xl p-3 text-center">
+            <div className="text-[10px] text-slate-400">تراز نفت / غذا / آب</div>
+            <div className="text-xs font-bold text-cyan-200 font-mono mt-1">
+              {summary.netOilDelta >= 0 ? `+${summary.netOilDelta}` : summary.netOilDelta} /{' '}
+              {summary.netFoodDelta >= 0 ? `+${summary.netFoodDelta}` : summary.netFoodDelta} /{' '}
+              {summary.netWaterDelta >= 0 ? `+${summary.netWaterDelta}` : summary.netWaterDelta}
             </div>
           </div>
-
-          {/* 2. Incoming Attacks */}
-          {summary.incomingAttacks.length > 0 && (
-            <div className="bg-rose-950/25 border border-rose-500/40 rounded-2xl p-3.5 space-y-2">
-              <h3 className="text-xs sm:text-sm font-black text-rose-300 flex items-center gap-1.5">
-                <ShieldAlert className="w-4 h-4" />
-                حملات و عملیات‌های انجام‌شده علیه کشور شما:
-              </h3>
-              {summary.incomingAttacks.map((atk, idx) => {
-                const knownEnemy = atk.attackerId ? room.countries[atk.attackerId] : null;
-                return (
-                  <div
-                    key={idx}
-                    className="p-2.5 rounded-xl bg-[#080e1c] border border-slate-800 text-xs space-y-1"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-white flex items-center gap-1.5 flex-wrap">
-                        {knownEnemy ? (
-                          <CountryFlag countryId={knownEnemy.id} size="sm" />
-                        ) : (
-                          <span className="px-1.5 py-0.5 rounded bg-purple-500/20 border border-purple-500/40 text-purple-200 text-[10px] flex items-center gap-1">
-                            <EyeOff className="w-3 h-3" /> منشا ناشناس
-                          </span>
-                        )}
-                        <span>{atk.titleFa}</span>
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded font-bold text-[10px] shrink-0 ${
-                          atk.repelled
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-rose-500/25 text-rose-300'
-                        }`}
-                      >
-                        {atk.repelled ? '🛡️ دفع شد!' : '💥 اصابت کرد'}
-                      </span>
-                    </div>
-                    <p className="text-slate-300 leading-relaxed">{atk.detailFa}</p>
-                  </div>
-                );
-              })}
+          <div className="glass-card rounded-xl p-3 text-center">
+            <div className="text-[10px] text-slate-400">تغییر رضایت عمومی</div>
+            <div
+              className={`text-sm font-black tabular-nums mt-0.5 ${
+                summary.approvalDelta >= 0 ? 'text-emerald-300' : 'text-rose-300'
+              }`}
+            >
+              {summary.approvalDelta >= 0 ? `+${summary.approvalDelta}٪` : `${summary.approvalDelta}٪`}
             </div>
-          )}
+          </div>
+          <div className="glass-card rounded-xl p-3 text-center">
+            <div className="text-[10px] text-slate-400">تغییر سطح ویرانی</div>
+            <div
+              className={`text-sm font-black tabular-nums mt-0.5 ${
+                summary.devastationDelta <= 0 ? 'text-emerald-300' : 'text-rose-300'
+              }`}
+            >
+              {summary.devastationDelta > 0 ? `+${summary.devastationDelta}٪` : `${summary.devastationDelta}٪`}
+            </div>
+          </div>
+        </div>
 
-          {/* 3. Results of My Queued Operations */}
-          {summary.myOperations.length > 0 && (
-            <div className="bg-[#0b162b] border border-slate-800 rounded-2xl p-3.5 space-y-2">
-              <h3 className="text-xs sm:text-sm font-black text-cyan-300 flex items-center gap-1.5">
-                <TrendingUp className="w-4 h-4" />
-                نتیجه عملیات‌های ارتش و سرویس اطلاعاتی شما:
-              </h3>
-              {summary.myOperations.map((op, idx) => (
-                <div
-                  key={idx}
-                  className="p-2.5 rounded-xl bg-[#060c18] border border-slate-800 text-xs space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-white flex items-center gap-1.5">
-                      {op.targetId && <CountryFlag countryId={op.targetId} size="sm" />}
-                      {op.titleFa}
-                    </span>
-                    {op.succeeded ? (
-                      <span className="text-emerald-400 font-bold flex items-center gap-1 shrink-0">
-                        <CheckCircle2 className="w-3.5 h-3.5" /> موفق
-                      </span>
-                    ) : (
-                      <span className="text-rose-400 font-bold flex items-center gap-1 shrink-0">
-                        <XCircle className="w-3.5 h-3.5" /> ناموفق / رهگیری
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-slate-300 leading-relaxed">{op.detailFa}</p>
+        {/* My Operations */}
+        {summary.myOperations.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="text-xs font-extrabold text-cyan-200">🎯 نتایج عملیات‌های شما</div>
+            {summary.myOperations.map((op, i) => (
+              <div
+                key={i}
+                className={`p-2.5 rounded-xl border text-[11px] flex items-start gap-2 ${
+                  op.succeeded
+                    ? 'bg-emerald-950/35 border-emerald-500/40 text-emerald-100'
+                    : 'bg-rose-950/35 border-rose-500/40 text-rose-100'
+                }`}
+              >
+                {op.targetId && <CountryFlag countryId={op.targetId} size="xs" />}
+                <div>
+                  <div className="font-extrabold">{op.titleFa}</div>
+                  <div className="text-[10px] opacity-90 mt-0.5">{op.detailFa}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Incoming Attacks */}
+        {summary.incomingAttacks.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="text-xs font-extrabold text-rose-300">🚨 حملات و تهدیدات دریافتی</div>
+            {summary.incomingAttacks.map((atk, i) => (
+              <div
+                key={i}
+                className={`p-2.5 rounded-xl border text-[11px] flex items-start gap-2 ${
+                  atk.repelled
+                    ? 'bg-sky-950/40 border-sky-500/40 text-sky-100'
+                    : 'bg-rose-950/50 border-rose-500/50 text-rose-100'
+                }`}
+              >
+                {atk.attackerId && <CountryFlag countryId={atk.attackerId} size="xs" />}
+                <div>
+                  <div className="font-extrabold">{atk.titleFa}</div>
+                  <div className="text-[10px] opacity-90 mt-0.5">{atk.detailFa}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* World Highlights */}
+        {summary.worldHighlightsFa.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="text-xs font-extrabold text-amber-200">🌍 سرخط‌های مهم جهان</div>
+            <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-2.5 space-y-1">
+              {summary.worldHighlightsFa.map((h, i) => (
+                <div key={i} className="text-[10px] text-slate-300 leading-relaxed">
+                  • {h}
                 </div>
               ))}
             </div>
-          )}
-
-          {/* 4. Global World Highlights */}
-          {summary.worldHighlightsFa.length > 0 && (
-            <div className="bg-[#0b162b] border border-slate-800 rounded-2xl p-3.5 space-y-2">
-              <h3 className="text-xs sm:text-sm font-black text-amber-300 flex items-center gap-1.5">
-                <Globe2 className="w-4 h-4" />
-                مهم‌ترین تیترهای خبری جهان در این ماه:
-              </h3>
-              <ul className="space-y-1.5 text-xs text-slate-200">
-                {summary.worldHighlightsFa.map((hl, i) => (
-                  <li key={i} className="p-2 rounded-lg bg-[#060c18] border border-slate-800/80 leading-relaxed">
-                    {hl}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
-
-        {/* Dismiss Footer */}
-        <div className="p-4 bg-[#060c18] border-t border-slate-800">
-          <button
-            type="button"
-            onClick={() => {
-              sound.playClick();
-              onDismiss();
-            }}
-            className="w-full py-3 rounded-xl bg-gradient-to-l from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg transition"
-          >
-            ادامه کارزار در ماه جدید ({room.calendarLabelFa})
-            <ArrowLeft className="w-4 h-4" />
-          </button>
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );

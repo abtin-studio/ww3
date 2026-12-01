@@ -29,21 +29,27 @@ import {
   AlertPosture,
   ChokepointId,
   ChokepointStatus,
+  CoalitionDoctrine,
   CountryId,
   CovertOpType,
   CreatorCheatPayload,
   DifficultyLevel,
   DiplomaticActionKind,
+  EconomicPolicy,
   EmergencyActionKind,
+  FalseFlagScenario,
   GameMode,
+  GameNotificationEvent,
   GameRoomState,
   GameSettings,
   GMMode,
   InfrastructureType,
   MilitaryOpType,
+  MinorGovernanceAction,
   MinorNationOpType,
   RequestLeverageMode,
   ResolutionKind,
+  SmartEconomicActionKind,
   SpaceConstellationId,
   StrategicRequestKind,
   StrikeTargetSector,
@@ -51,6 +57,7 @@ import {
   UltimatumDemand,
   UpgradeTrack,
 } from '../shared/types';
+import { BrandCrest } from './components/BrandCrest';
 import { CountryFlag } from './components/CountryFlag';
 import { BattleReplayOverlay } from './components/BattleReplayOverlay';
 import { ChatTargetSelection, DiplomacyChatPanel } from './components/DiplomacyChatPanel';
@@ -63,7 +70,9 @@ import { NewsAndRankingsPanel } from './components/NewsAndRankingsPanel';
 import { RadarAlertModal } from './components/RadarAlertModal';
 import { RoundSummaryModal } from './components/RoundSummaryModal';
 import { SecretCheatModal } from './components/SecretCheatModal';
+import { SettingsModal, UserSettingsState } from './components/SettingsModal';
 import { DrawerTab, TargetCountryDrawer } from './components/TargetCountryDrawer';
+import { TechnicalDiagnosticsHUD } from './components/TechnicalDiagnosticsHUD';
 import { WorldMap } from './components/WorldMap';
 import { sound } from './utils/sound';
 
@@ -183,10 +192,54 @@ export const App: React.FC = () => {
   const [drawerTarget, setDrawerTarget] = useState<{ countryId: CountryId; tab: DrawerTab } | null>(null);
   const [minorDrawerId, setMinorDrawerId] = useState<string | null>(null);
   const [activeChatTarget, setActiveChatTarget] = useState<ChatTargetSelection>('GLOBAL');
+  const [diplomacySubTab, setDiplomacySubTab] = useState<'CHAT' | 'UN' | 'PACTS'>('CHAT');
   const [showGuideModal, setShowGuideModal] = useState(false);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [endgameDismissed, setEndgameDismissed] = useState(false);
   const [showBattleReplay, setShowBattleReplay] = useState(false);
   const lastAutoReplayedRoundRef = useRef<number>(0);
+
+  const [userSettings, setUserSettings] = useState<UserSettingsState>(() => {
+    try {
+      const raw = localStorage.getItem('madar_user_settings');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          showDiagnosticsHUD: Boolean(parsed.showDiagnosticsHUD),
+          autoReplayModal: parsed.autoReplayModal !== false,
+          reduceMotion: Boolean(parsed.reduceMotion),
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { showDiagnosticsHUD: false, autoReplayModal: true, reduceMotion: false };
+  });
+
+  const updateUserSettings = (next: UserSettingsState) => {
+    setUserSettings(next);
+    try {
+      localStorage.setItem('madar_user_settings', JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
+
+  const [notifications, setNotifications] = useState<GameNotificationEvent[]>([]);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const [unreadUnCount, setUnreadUnCount] = useState(0);
+  const [unreadPactsCount, setUnreadPactsCount] = useState(0);
+
+  // Live Network & Engine Telemetry
+  const [pingMs, setPingMs] = useState<number | null>(null);
+  const [jitterMs, setJitterMs] = useState<number | null>(null);
+  const [transportName, setTransportName] = useState<string>('websocket');
+  const [lastPayloadKb, setLastPayloadKb] = useState<number>(0);
+  const [packetsReceived, setPacketsReceived] = useState<number>(0);
+  const [serverUptimeSec, setServerUptimeSec] = useState<number | null>(null);
+  const prevPingRef = useRef<number | null>(null);
+  const sideTabRef = useRef<SidePanelTab>(sideTab);
+  sideTabRef.current = sideTab;
 
   // Secret Creator Console State (Ctrl+Shift+X or 5 taps on DEFCON)
   const [showSecretCheat, setShowSecretCheat] = useState(false);
@@ -235,6 +288,15 @@ export const App: React.FC = () => {
     socketRef.current = socket;
 
     socket.on('room:state', (nextRoom: GameRoomState) => {
+      try {
+        const kb = Number((JSON.stringify(nextRoom).length / 1024).toFixed(1));
+        setLastPayloadKb(kb);
+        setPacketsReceived((n) => n + 1);
+        const tr = socket.io.engine?.transport?.name;
+        if (tr) setTransportName(tr);
+      } catch {
+        // ignore
+      }
       setRoom((prev) => {
         if (prev?.phase !== 'FINISHED' && nextRoom.phase === 'FINISHED') {
           setEndgameDismissed(false);
@@ -247,6 +309,30 @@ export const App: React.FC = () => {
         localStorage.setItem('ww3_saved_room', nextRoom.roomCode);
       } catch {
         // ignore
+      }
+    });
+
+    socket.on('room:notify', (ev: GameNotificationEvent) => {
+      if (ev.kind === 'MISSION_COMPLETE') {
+        sound.playMissionComplete();
+      } else if (ev.kind === 'TRADE_OFFER' || ev.kind === 'COALITION_INVITE') {
+        sound.playTreatySigned();
+      } else {
+        sound.playNotification();
+      }
+      setNotifications((prev) => [ev, ...prev].slice(0, 4));
+      setTimeout(() => {
+        setNotifications((prev) => prev.filter((item) => item.id !== ev.id));
+      }, 6500);
+
+      if (sideTabRef.current !== 'DIPLOMACY') {
+        if (ev.kind === 'CHAT_DIRECT' || ev.kind === 'CHAT_COALITION' || ev.kind === 'CHAT_GLOBAL') {
+          setUnreadChatCount((n) => n + 1);
+        } else if (ev.kind === 'UN_RESOLUTION') {
+          setUnreadUnCount((n) => n + 1);
+        } else if (ev.kind === 'STRATEGIC_REQUEST' || ev.kind === 'TRADE_OFFER' || ev.kind === 'COALITION_INVITE') {
+          setUnreadPactsCount((n) => n + 1);
+        }
       }
     });
 
@@ -301,8 +387,36 @@ export const App: React.FC = () => {
   const isGM = Boolean(mePlayer?.isGM);
 
   useEffect(() => {
+    if (!userSettings.showDiagnosticsHUD && !showSettingsModal) return;
+    const measure = () => {
+      const sock = socketRef.current;
+      if (!sock || !sock.connected) return;
+      const sentTs = Date.now();
+      sock.emit(
+        'sys:ping',
+        sentTs,
+        (ack: { clientTs: number; serverTs: number; uptimeSec: number; activeRooms: number }) => {
+          const rtt = Math.max(1, Date.now() - sentTs);
+          if (prevPingRef.current !== null) {
+            setJitterMs(Math.abs(rtt - prevPingRef.current));
+          }
+          prevPingRef.current = rtt;
+          setPingMs(rtt);
+          setServerUptimeSec(ack.uptimeSec);
+          const tr = sock.io.engine?.transport?.name;
+          if (tr) setTransportName(tr);
+        }
+      );
+    };
+    measure();
+    const id = setInterval(measure, 3000);
+    return () => clearInterval(id);
+  }, [userSettings.showDiagnosticsHUD, showSettingsModal]);
+
+  useEffect(() => {
     const resolvedRound = myCountry?.lastRoundSummary?.roundResolved;
     if (
+      userSettings.autoReplayModal &&
       room?.phase === 'PLANNING' &&
       resolvedRound &&
       resolvedRound > lastAutoReplayedRoundRef.current
@@ -312,7 +426,7 @@ export const App: React.FC = () => {
         setShowBattleReplay(true);
       }
     }
-  }, [room?.phase, room?.lastRoundReplay, myCountry?.lastRoundSummary?.roundResolved]);
+  }, [room?.phase, room?.lastRoundReplay, myCountry?.lastRoundSummary?.roundResolved, userSettings.autoReplayModal]);
 
   useEffect(() => {
     if (isGM) {
@@ -533,13 +647,18 @@ export const App: React.FC = () => {
     room.trades.filter((t) => t.status === 'PENDING' && t.to === myCountryId).length +
     (room.strategicRequests || []).filter((r) => r.status === 'PENDING' && r.to === myCountryId).length;
   const econ = myCountry
-    ? computeEconomyProjection(myCountry, room.market, room.chokepoints, room.minorNations)
+    ? computeEconomyProjection(myCountry, room.market, room.chokepoints, room.minorNations, room.coalitions)
     : null;
 
   const switchTab = (nextTab: SidePanelTab) => {
-    sound.playClick();
+    sound.playTabSwitch();
     setSideTab(nextTab);
     setMobileShowMap(false);
+    if (nextTab === 'DIPLOMACY') {
+      setUnreadChatCount(0);
+      setUnreadUnCount(0);
+      setUnreadPactsCount(0);
+    }
   };
 
   const handleSelectCountryOnMap = (cid: CountryId) => {
@@ -621,10 +740,14 @@ export const App: React.FC = () => {
     );
   };
 
-  const handleFalseFlagSabotage = (targetCountry: CountryId, thirdCountry: CountryId) => {
+  const handleFalseFlagSabotage = (
+    targetCountry: CountryId,
+    thirdCountry: CountryId,
+    scenario: FalseFlagScenario = 'BORDER_INCIDENT'
+  ) => {
     socketRef.current?.emit(
       'game:false_flag_sabotage',
-      { targetCountry, thirdCountry },
+      { targetCountry, thirdCountry, scenario },
       (res: { ok: boolean; messageFa?: string; errorFa?: string }) => {
         showToast(res.messageFa || res.errorFa || '', res.ok ? 'ok' : 'warn');
       }
@@ -682,6 +805,44 @@ export const App: React.FC = () => {
         </div>
       )}
 
+      {/* Live In-Game Notification Banner Stack */}
+      {notifications.length > 0 && (
+        <div className="fixed top-20 left-3 z-40 flex flex-col gap-2 max-w-[320px] w-full pointer-events-none" dir="rtl">
+          {notifications.map((ntf) => (
+            <button
+              key={ntf.id}
+              type="button"
+              onClick={() => {
+                setNotifications((prev) => prev.filter((x) => x.id !== ntf.id));
+                if (ntf.kind === 'MISSION_COMPLETE') {
+                  switchTab('COUNTRY');
+                } else if (ntf.kind === 'UN_RESOLUTION') {
+                  setDiplomacySubTab('UN');
+                  switchTab('DIPLOMACY');
+                } else if (
+                  ntf.kind === 'TRADE_OFFER' ||
+                  ntf.kind === 'STRATEGIC_REQUEST' ||
+                  ntf.kind === 'COALITION_INVITE'
+                ) {
+                  setDiplomacySubTab('PACTS');
+                  switchTab('DIPLOMACY');
+                } else {
+                  if (ntf.fromCountry && ntf.fromCountry !== 'GM') {
+                    setActiveChatTarget(ntf.fromCountry);
+                  }
+                  setDiplomacySubTab('CHAT');
+                  switchTab('DIPLOMACY');
+                }
+              }}
+              className="pointer-events-auto text-right p-3 rounded-2xl bg-slate-950/95 border border-cyan-500/45 shadow-2xl backdrop-blur-md animate-toast-in hover:border-cyan-300 transition"
+            >
+              <div className="text-[11px] font-black text-cyan-200">{ntf.titleFa}</div>
+              <div className="text-[10px] text-slate-300 mt-0.5 line-clamp-2 leading-relaxed">{ntf.bodyFa}</div>
+            </button>
+          ))}
+        </div>
+      )}
+
       {showSecretCheat && (
         <SecretCheatModal
           myCountryId={myCountryId}
@@ -699,7 +860,7 @@ export const App: React.FC = () => {
           <div className="w-full max-w-xl glass-panel rounded-3xl p-5 sm:p-6 space-y-4 animate-panel-in">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h2 className="text-base sm:text-lg font-black text-emerald-300">
-                ⚡ راهنمای فرماندهی کل نسخه ۶.۰
+                ⚡ راهنمای فرماندهی کل مدار قدرت ۷.۰
               </h2>
               <button
                 type="button"
@@ -811,6 +972,7 @@ export const App: React.FC = () => {
           roundNumber={myCountry?.lastRoundSummary?.roundResolved || Math.max(1, room.round - 1)}
           monthLabelFa={myCountry?.lastRoundSummary?.monthLabelFa || room.calendarLabelFa}
           events={room.lastRoundReplay}
+          countries={room.countries}
           onFinish={() => setShowBattleReplay(false)}
         />
       )}
@@ -899,6 +1061,10 @@ export const App: React.FC = () => {
       <header className="bg-[#060d1b]/95 backdrop-blur-xl border-b border-slate-800/90 px-3 sm:px-5 py-2 space-y-2 sticky top-0 z-30">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap">
+            <div className="hidden sm:flex items-center gap-1.5 pl-2 border-l border-slate-800">
+              <BrandCrest size={28} />
+              <span className="font-black text-xs text-cyan-200 tracking-tight">مدار قدرت</span>
+            </div>
             <span
               onClick={handleDefconSecretTap}
               className={`px-2.5 py-1 rounded-lg font-mono font-black text-xs select-none cursor-pointer ${defconBadgeColor}`}
@@ -1035,12 +1201,25 @@ export const App: React.FC = () => {
                   onClick={() => {
                     sound.playClick();
                     setShowRoomMenu(false);
+                    setShowSettingsModal(true);
+                  }}
+                  className="w-full px-3 py-2 rounded-xl hover:bg-slate-800/80 text-cyan-200 font-bold flex items-center gap-2 text-right"
+                >
+                  <Settings className="w-4 h-4 text-cyan-400" />
+                  <span>تنظیمات و جزئیات فنی</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.playClick();
+                    setShowRoomMenu(false);
                     setShowGuideModal(true);
                   }}
                   className="w-full px-3 py-2 rounded-xl hover:bg-slate-800/80 text-emerald-300 font-bold flex items-center gap-2 text-right"
                 >
                   <HelpCircle className="w-4 h-4" />
-                  <span>راهنمای سریع نسخه ۶.۰</span>
+                  <span>راهنمای سریع نسخه ۷.۰</span>
                 </button>
 
                 <div className="border-t border-slate-800 my-1" />
@@ -1355,6 +1534,25 @@ export const App: React.FC = () => {
                     }
                   )
                 }
+                onSetEconomicPolicy={(policy: EconomicPolicy) =>
+                  socketRef.current?.emit(
+                    'game:set_economic_policy',
+                    policy,
+                    (res: { ok: boolean; messageFa?: string; errorFa?: string }) => {
+                      showToast(res.messageFa || res.errorFa || '', res.ok ? 'ok' : 'warn');
+                    }
+                  )
+                }
+                onSmartEconAction={(kind: SmartEconomicActionKind) =>
+                  socketRef.current?.emit(
+                    'game:smart_econ_action',
+                    kind,
+                    (res: { ok: boolean; messageFa?: string; errorFa?: string }) => {
+                      if (res.ok) sound.playCashEarned();
+                      showToast(res.messageFa || res.errorFa || '', res.ok ? 'ok' : 'warn');
+                    }
+                  )
+                }
                 onCancelOrder={(orderId) => socketRef.current?.emit('game:cancel_order', orderId)}
                 onProposeTrade={handleProposeTrade}
                 onOpenCountryDrawer={(cid, tab) => setDrawerTarget({ countryId: cid, tab })}
@@ -1376,8 +1574,12 @@ export const App: React.FC = () => {
                 room={room}
                 myCountryId={myCountryId}
                 isGM={isGM}
+                initialSubTab={diplomacySubTab}
                 activeChatTarget={activeChatTarget}
                 onChangeChatTarget={setActiveChatTarget}
+                unreadChatCount={unreadChatCount}
+                unreadUnCount={unreadUnCount}
+                unreadPactsCount={unreadPactsCount}
                 onSendChat={(channel, text, toCountry) =>
                   socketRef.current?.emit('game:send_chat', { channel, text, toCountry })
                 }
@@ -1387,7 +1589,10 @@ export const App: React.FC = () => {
                     { offerId, accept },
                     (res: { ok: boolean; errorFa?: string }) => {
                       if (!res.ok && res.errorFa) showToast(res.errorFa, 'warn');
-                      else showToast('معاهده امضا و اجرا شد!', 'ok');
+                      else {
+                        sound.playTreatySigned();
+                        showToast('معاهده امضا و اجرا شد!', 'ok');
+                      }
                     }
                   )
                 }
@@ -1404,10 +1609,19 @@ export const App: React.FC = () => {
                   socketRef.current?.emit('game:vote_un_resolution', { resolutionId, vote })
                 }
                 onProposeResolution={handleProposeResolution}
-                onCreateCoalition={(nameFa) =>
+                onCreateCoalition={(nameFa, doctrine?: CoalitionDoctrine) =>
                   socketRef.current?.emit(
                     'game:create_coalition',
-                    nameFa,
+                    { nameFa, doctrine },
+                    (res: { ok: boolean; messageFa?: string; errorFa?: string }) => {
+                      showToast(res.messageFa || res.errorFa || '', res.ok ? 'ok' : 'warn');
+                    }
+                  )
+                }
+                onInviteCoalition={(tid: CountryId) =>
+                  socketRef.current?.emit(
+                    'game:invite_coalition',
+                    tid,
                     (res: { ok: boolean; messageFa?: string; errorFa?: string }) => {
                       showToast(res.messageFa || res.errorFa || '', res.ok ? 'ok' : 'warn');
                     }
@@ -1454,10 +1668,19 @@ export const App: React.FC = () => {
           onDiplomaticAction={handleDiplomaticAction}
           onToggleSanction={(tid) => socketRef.current?.emit('game:toggle_sanction', tid)}
           onProposeResolution={handleProposeResolution}
+          onInviteCoalition={(tid) =>
+            socketRef.current?.emit(
+              'game:invite_coalition',
+              tid,
+              (res: { ok: boolean; messageFa?: string; errorFa?: string }) => {
+                showToast(res.messageFa || res.errorFa || '', res.ok ? 'ok' : 'warn');
+              }
+            )
+          }
           onOpenDirectChat={(tid) => {
             setActiveChatTarget(tid);
-            setSideTab('DIPLOMACY');
-            setMobileShowMap(false);
+            setDiplomacySubTab('CHAT');
+            switchTab('DIPLOMACY');
           }}
         />
       )}
@@ -1485,8 +1708,43 @@ export const App: React.FC = () => {
               }
             )
           }
+          onMinorGovernance={(minorId, action: MinorGovernanceAction) =>
+            socketRef.current?.emit(
+              'game:minor_governance',
+              { minorId, action },
+              (res: { ok: boolean; messageFa?: string; errorFa?: string }) => {
+                showToast(res.messageFa || res.errorFa || '', res.ok ? 'ok' : 'warn');
+              }
+            )
+          }
         />
       )}
+
+      <SettingsModal
+        isOpen={showSettingsModal}
+        onClose={() => setShowSettingsModal(false)}
+        settings={userSettings}
+        onUpdateSettings={updateUserSettings}
+        room={room}
+        pingMs={pingMs}
+        jitterMs={jitterMs}
+        transportName={transportName}
+        lastPayloadKb={lastPayloadKb}
+        packetsReceived={packetsReceived}
+        serverUptimeSec={serverUptimeSec}
+      />
+
+      <TechnicalDiagnosticsHUD
+        visible={userSettings.showDiagnosticsHUD}
+        onClose={() => updateUserSettings({ ...userSettings, showDiagnosticsHUD: false })}
+        room={room}
+        pingMs={pingMs}
+        jitterMs={jitterMs}
+        transportName={transportName}
+        lastPayloadKb={lastPayloadKb}
+        packetsReceived={packetsReceived}
+        serverUptimeSec={serverUptimeSec}
+      />
 
       {/* Mobile Bottom Navigation */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[#060d1b]/95 backdrop-blur-lg border-t border-slate-800 grid grid-cols-4 py-1.5 px-2 text-[11px] font-bold">

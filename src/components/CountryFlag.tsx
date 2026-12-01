@@ -49,12 +49,14 @@ export const EMPIRE_COLORS: Record<CountryId, string> = {
 
 interface CountryFlagProps {
   countryId: CountryId;
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'lg';
 }
 
 export const CountryFlag: React.FC<CountryFlagProps> = ({ countryId, size = 'md' }) => {
   const dims =
-    size === 'sm'
+    size === 'xs'
+      ? 'w-3.5 h-2.5 rounded-[2px]'
+      : size === 'sm'
       ? 'w-5 h-3.5 rounded-[3px]'
       : size === 'lg'
       ? 'w-10 h-7 rounded-md'

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { DifficultyLevel, GameMode, GMMode } from '../../shared/types';
 import { sound } from '../utils/sound';
+import { BrandCrest } from './BrandCrest';
 
 interface LandingScreenProps {
   initialRoomCode: string;
@@ -105,16 +106,26 @@ export const LandingScreen: React.FC<LandingScreenProps> = ({
     <div className="min-h-screen tactical-grid-bg flex flex-col justify-between px-4 py-6 sm:py-8">
       <div className="max-w-5xl w-full mx-auto space-y-6">
         {/* Hero Header */}
-        <div className="text-center space-y-2.5">
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs sm:text-sm font-bold shadow-lg">
-            <Radio className="w-4 h-4 animate-pulse text-emerald-400" />
-            نسخه ۵.۰ فرماندهی کل • پخش زنده سینمایی نبردها، پیمان‌های مخفی، جنگ نیابتی و فرماندهی فضایی
+        <div className="text-center space-y-3 animate-panel-in">
+          <div className="flex justify-center">
+            <div className="inline-flex items-center gap-3 px-4 py-2 rounded-2xl bg-slate-950/80 border border-cyan-500/35 shadow-[0_0_35px_rgba(34,211,238,0.16)]">
+              <BrandCrest size={48} />
+              <div className="text-right">
+                <div className="text-[11px] font-bold text-cyan-300 flex items-center gap-1.5">
+                  <Radio className="w-3.5 h-3.5 animate-pulse text-emerald-400" />
+                  نسخه ۷.۰ • موتور استراتژیک پیشرفته
+                </div>
+                <div className="text-xs font-extrabold text-amber-300">
+                  فرماندهی استراتژیک جهان · سازمان ملل · جنگ فضایی · اقتصاد هوشمند
+                </div>
+              </div>
+            </div>
           </div>
-          <h1 className="text-3xl sm:text-5xl font-black tracking-tight text-white">
-            جنگ جهانی: <span className="text-emerald-400">فرماندهی کل</span>
+          <h1 className="text-4xl sm:text-6xl font-black tracking-tight text-white">
+            مدار <span className="bg-gradient-to-l from-cyan-300 via-emerald-300 to-amber-300 bg-clip-text text-transparent">قدرت</span>
           </h1>
           <p className="text-slate-300 max-w-2xl mx-auto text-sm sm:text-base leading-relaxed">
-            رهبری یکی از ۲۰ قدرت راهبردی را در دست بگیرید؛ پیمان صلح یا اولتیماتوم صادر کنید، بین رقبا بذر نفرت بکارید، فناوری و ارتش واقعی بسازید و در نبردهای چندماهه امپراتوری خود را گسترش دهید!
+            رهبری یکی از ۲۰ قدرت بزرگ را در دست بگیرید؛ سیاست مالی بسازید، تنگه‌های نفتی و شورای امنیت را مدیریت کنید، منظومه‌های مداری پرتاب نمایید و در نبردهای چندملیتی جایگاه ابرقدرت اول جهان را فتح کنید!
           </p>
         </div>
 

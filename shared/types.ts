@@ -45,6 +45,53 @@ export interface ChokepointState {
   status: ChokepointStatus;
   oilImpactFactor: number;
   descriptionFa: string;
+  lockedUntilRound?: number;
+  agreedWith?: CountryId | null;
+  changedThisRound?: boolean;
+}
+
+export type EconomicPolicy =
+  | 'BALANCED'
+  | 'EXPORT_BLITZ'
+  | 'INDUSTRIAL_SURGE'
+  | 'AUSTERITY_SAVINGS';
+
+export type SmartEconomicActionKind =
+  | 'TRADE_CORRIDOR'
+  | 'SPECIAL_ENERGY_CARGO'
+  | 'TECH_LICENSING';
+
+export type MinorGovernanceAction =
+  | 'DEVELOP_TERRITORY'
+  | 'FORTIFY_GARRISON'
+  | 'GRANT_AUTONOMY';
+
+export type FalseFlagScenario =
+  | 'BORDER_INCIDENT'
+  | 'CYBER_ATTRIBUTION'
+  | 'EMBASSY_ESPIONAGE';
+
+export type CoalitionDoctrine =
+  | 'DEFENSE_NATO'
+  | 'ECONOMIC_BLOC'
+  | 'ENERGY_CARTEL'
+  | 'TECH_SECURITY';
+
+export interface GameNotificationEvent {
+  id: string;
+  kind:
+    | 'CHAT_DIRECT'
+    | 'CHAT_COALITION'
+    | 'CHAT_GLOBAL'
+    | 'STRATEGIC_REQUEST'
+    | 'TRADE_OFFER'
+    | 'COALITION_INVITE'
+    | 'UN_RESOLUTION'
+    | 'MISSION_COMPLETE';
+  fromCountry?: CountryId | 'GM';
+  titleFa: string;
+  bodyFa: string;
+  timestamp: number;
 }
 
 export type InfrastructureType =
@@ -293,7 +340,11 @@ export type StrategicRequestKind =
   | 'IMPOSE_SANCTION'
   | 'LIFT_SANCTION_ON_ME'
   | 'CEASEFIRE_WITH_ME'
-  | 'ECONOMIC_AID';
+  | 'ECONOMIC_AID'
+  | 'OIL_PRODUCTION_PACT'
+  | 'INTELLIGENCE_SHARING'
+  | 'MILITARY_TRANSIT_RIGHTS'
+  | 'UN_VETO_PLEDGE';
 
 export type RequestLeverageMode = 'DIPLOMATIC_INCENTIVE' | 'COERCIVE_PRESSURE';
 
@@ -306,6 +357,7 @@ export interface StrategicRequest {
   leverage: RequestLeverageMode;
   thirdCountry?: CountryId;
   chokepointId?: ChokepointId;
+  oilDirection?: 'CUT' | 'BOOST';
   offeredCashB: number;
   aiAcceptancePct: number;
   summaryFa: string;
@@ -417,6 +469,7 @@ export interface MinorNationState {
   occupierId: CountryId | null;
   occupationPct: number; // 0..100% (100% = Fully Annexed!)
   conqueredBy: CountryId | null;
+  developmentLevel?: number;
 }
 
 export interface Coalition {
@@ -426,6 +479,7 @@ export interface Coalition {
   members: CountryId[];
   invited: CountryId[];
   createdRound: number;
+  doctrine?: CoalitionDoctrine;
 }
 
 export interface CountryState {
@@ -463,6 +517,14 @@ export interface CountryState {
   treasuryB: number;
   gdpB: number;
   autoSellSurplus: boolean;
+  economicPolicy: EconomicPolicy;
+  policySwitchedThisRound: boolean;
+  smartEconUsedThisRound: number;
+  economicTreaties: CountryId[];
+  researchAllies: CountryId[];
+  unVetoPledgesTo: Partial<Record<CountryId, number>>;
+  diplomaticCommitments: Partial<Record<string, number>>;
+  lastVetoRound: number;
   oilReserve: number;
   oilProduction: number;
   oilConsumption: number;
@@ -543,6 +605,9 @@ export interface CountryState {
 
 export interface WorldMarket {
   oilPriceUsd: number;
+  prevOilPriceUsd?: number;
+  opecSupplyModifierUsd?: number;
+  oilTrendReasonFa?: string;
   gasPriceIndex: number;
   foodPriceIndex: number;
   globalTension: number;
@@ -585,7 +650,9 @@ export type TradeResourceKind =
   | 'PEACE_TREATY'
   | 'SECRET_DEFENSE_PACT'
   | 'ALLIANCE'
-  | 'LIFT_SANCTION';
+  | 'LIFT_SANCTION'
+  | 'ECONOMIC_FREE_TRADE'
+  | 'RESEARCH_PACT';
 
 export interface TradeOffer {
   id: string;
@@ -620,7 +687,8 @@ export type ResolutionKind =
   | 'OPEC_OIL_CUT'
   | 'OPEC_OIL_BOOST'
   | 'EMERGENCY_AID_PACKAGE'
-  | 'IAEA_INSPECTION';
+  | 'IAEA_INSPECTION'
+  | 'ARMS_EMBARGO';
 
 export interface UNResolution {
   id: string;
@@ -633,6 +701,8 @@ export interface UNResolution {
   effectSummaryFa: string;
   votesYes: CountryId[];
   votesNo: CountryId[];
+  votesAbstain?: CountryId[];
+  isSecurityCouncilVetoable?: boolean;
   vetoedBy: CountryId | null;
   vetoReasonFa?: string | null;
   status: 'ACTIVE' | 'PASSED' | 'FAILED' | 'VETOED';
