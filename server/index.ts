@@ -276,7 +276,7 @@ export function createAppServer() {
   }
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, version: '7.1.1', build: '7.1.1-audio2', uptime: process.uptime(), activeRooms: Array.from(store.values()).length });
+    res.json({ ok: true, version: '7.1.1', build: '7.1.1-straits', uptime: process.uptime(), activeRooms: Array.from(store.values()).length });
   });
 
   io.on('connection', (socket: Socket) => {

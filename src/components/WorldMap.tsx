@@ -54,6 +54,7 @@ const WorldMapInner: React.FC<WorldMapProps> = ({
   const [colorLayer, setColorLayer] = useState<MapColorLayer>('STRATEGIC');
   const [forceAllLabels, setForceAllLabels] = useState(false);
   const [hoveredMajorId, setHoveredMajorId] = useState<CountryId | null>(null);
+  const [hoveredChokepointId, setHoveredChokepointId] = useState<ChokepointId | null>(null);
   const [hoveredInfo, setHoveredInfo] = useState<{
     nameFa: string;
     subtitleFa: string;
@@ -772,7 +773,7 @@ const WorldMapInner: React.FC<WorldMapProps> = ({
             />
           ))}
 
-          {/* High-Visibility Interactive Maritime Chokepoint Beacons */}
+          {/* Compact LOD Interactive Maritime Chokepoint Beacons */}
           {Object.values(room.chokepoints).map((cp: ChokepointState) => {
             const [x, y] = projectPoint(cp.coordinates);
             const color =
@@ -783,8 +784,11 @@ const WorldMapInner: React.FC<WorldMapProps> = ({
                 : '#10b981';
             const shortLabel = CHOKEPOINT_SHORT_FA[cp.id] || cp.nameFa;
             const isLocked = Boolean(cp.lockedUntilRound && cp.lockedUntilRound >= room.round);
+            const isHoveredCp = hoveredChokepointId === cp.id;
+            const showStraitLabel =
+              forceAllLabels || zoom >= 1.75 || isHoveredCp || cp.status !== 'OPEN';
             const pillText = `${shortLabel}${isLocked ? ' 🔒' : ''}`;
-            const pillW = Math.max(36, Math.min(62, pillText.length * 4.2 + 12));
+            const pillW = Math.max(38, Math.min(58, pillText.length * 3.6 + 16));
             const statusText =
               cp.status === 'OPEN'
                 ? '🟢 آبراه آزاد بین‌المللی'
@@ -797,7 +801,8 @@ const WorldMapInner: React.FC<WorldMapProps> = ({
                 key={cp.id}
                 transform={`translate(${x}, ${y}) scale(${invScale})`}
                 className="cursor-pointer"
-                onMouseEnter={() =>
+                onMouseEnter={() => {
+                  setHoveredChokepointId(cp.id);
                   setHoveredInfo({
                     nameFa: `⚓ ${cp.nameFa}`,
                     subtitleFa: `کنترل‌کننده: ${room.countries[cp.controller]?.nameFa || cp.controller}${
@@ -805,9 +810,12 @@ const WorldMapInner: React.FC<WorldMapProps> = ({
                     }`,
                     tagFa: statusText,
                     flagId: cp.controller,
-                  })
-                }
-                onMouseLeave={() => setHoveredInfo(null)}
+                  });
+                }}
+                onMouseLeave={() => {
+                  setHoveredChokepointId(null);
+                  setHoveredInfo(null);
+                }}
                 onClick={(e) => {
                   e.stopPropagation();
                   if (dragRef.current.moved) return;
@@ -815,59 +823,50 @@ const WorldMapInner: React.FC<WorldMapProps> = ({
                   onSelectCountry(cp.controller);
                 }}
               >
-                {(cp.status !== 'OPEN' || colorLayer === 'ENERGY') && (
-                  <circle cx={0} cy={0} r={10.5} fill={color} fillOpacity={0.22}>
-                    <animate attributeName="r" values="6;15;6" dur="2s" repeatCount="indefinite" />
-                    <animate attributeName="fill-opacity" values="0.45;0.04;0.45" dur="2s" repeatCount="indefinite" />
+                {cp.status !== 'OPEN' && (
+                  <circle cx={0} cy={0} r={6.2} fill={color} fillOpacity={0.22}>
+                    <animate attributeName="r" values="4;9.5;4" dur="2.1s" repeatCount="indefinite" />
+                    <animate attributeName="fill-opacity" values="0.45;0.05;0.45" dur="2.1s" repeatCount="indefinite" />
                   </circle>
                 )}
-                <circle
-                  cx={0}
-                  cy={0}
-                  r={7.5}
-                  fill="none"
-                  stroke={color}
-                  strokeWidth={0.8}
-                  strokeDasharray="2 1.4"
-                  strokeOpacity={0.72}
-                />
-                {/* Glowing Dark-Navy Diamond Beacon */}
+                {/* Sleek Compact Jewel Diamond Marker */}
                 <polygon
-                  points="0,-5.4 5.4,0 0,5.4 -5.4,0"
+                  points="0,-3.4 3.4,0 0,3.4 -3.4,0"
                   fill="#071428"
                   stroke={color}
-                  strokeWidth={1.35}
+                  strokeWidth={isHoveredCp ? 1.45 : 1.1}
                 />
-                <circle cx={0} cy={0} r={2.1} fill={color} />
-                {/* Controller Vector Flag above Beacon */}
-                <CountryFlag
-                  countryId={cp.controller}
-                  svgPos={{ x: -5, y: -13.2, width: 10, height: 6.8 }}
-                />
-                {/* Crisp Compact Strait Label Pill */}
-                <g transform="translate(0, 8.2)">
-                  <rect
-                    x={-pillW / 2}
-                    y={-4.6}
-                    width={pillW}
-                    height={9.5}
-                    rx={3.2}
-                    fill="#040d1d"
-                    fillOpacity={0.94}
-                    stroke={color}
-                    strokeWidth={0.75}
-                  />
-                  <text
-                    x={0}
-                    y={1.8}
-                    textAnchor="middle"
-                    fill="#f8fafc"
-                    fontSize={5.5}
-                    fontWeight="bold"
-                  >
-                    {pillText}
-                  </text>
-                </g>
+                <circle cx={0} cy={0} r={1.3} fill={color} />
+                {/* Compact Glass Pill Revealed on Zoom, Hover, or Alert */}
+                {showStraitLabel && (
+                  <g transform="translate(0, 7.6)">
+                    <rect
+                      x={-pillW / 2}
+                      y={-4.1}
+                      width={pillW}
+                      height={8.2}
+                      rx={4.1}
+                      fill="#040d1d"
+                      fillOpacity={0.92}
+                      stroke={color}
+                      strokeWidth={0.65}
+                    />
+                    <CountryFlag
+                      countryId={cp.controller}
+                      svgPos={{ x: -pillW / 2 + 2.2, y: -2.5, width: 7.5, height: 5 }}
+                    />
+                    <text
+                      x={4.2}
+                      y={1.6}
+                      textAnchor="middle"
+                      fill="#f8fafc"
+                      fontSize={4.8}
+                      fontWeight="bold"
+                    >
+                      {pillText}
+                    </text>
+                  </g>
+                )}
               </g>
             );
           })}
