@@ -41,6 +41,29 @@ function quadBezierPoint(
   ];
 }
 
+const ReplayStaticMap = React.memo(
+  ({
+    spherePath,
+    landPaths,
+  }: {
+    spherePath: string;
+    landPaths: Array<{ key: string; d: string }>;
+  }) => (
+    <>
+      {spherePath && <path d={spherePath} fill="url(#theaterOceanV6)" stroke="#244c80" strokeWidth={0.9} />}
+      {landPaths.map((lp) => (
+        <path
+          key={lp.key}
+          d={lp.d}
+          fill="#1d375e"
+          stroke="#375f96"
+          strokeWidth={0.55}
+        />
+      ))}
+    </>
+  )
+);
+
 export const BattleReplayOverlay: React.FC<BattleReplayOverlayProps> = ({
   roundNumber,
   monthLabelFa,
@@ -48,6 +71,9 @@ export const BattleReplayOverlay: React.FC<BattleReplayOverlayProps> = ({
   countries,
   onFinish,
 }) => {
+  const onFinishRef = useRef(onFinish);
+  onFinishRef.current = onFinish;
+
   const safeEvents = useMemo(
     () =>
       (events || []).filter(
@@ -126,7 +152,7 @@ export const BattleReplayOverlay: React.FC<BattleReplayOverlayProps> = ({
 
   useEffect(() => {
     if (!currentEvent) {
-      onFinish();
+      onFinishRef.current();
       return;
     }
     if (soundPlayedRef.current.launch !== currentIndex) {
@@ -147,7 +173,7 @@ export const BattleReplayOverlay: React.FC<BattleReplayOverlayProps> = ({
         sound.playMissileLaunch();
       }
     }
-  }, [currentIndex, currentEvent, onFinish]);
+  }, [currentIndex, currentEvent]);
 
   useEffect(() => {
     if (paused || !currentEvent) return;
@@ -190,7 +216,7 @@ export const BattleReplayOverlay: React.FC<BattleReplayOverlayProps> = ({
         } else {
           progressRef.current = 1;
           setProgress(1);
-          setTimeout(() => onFinish(), 220);
+          setTimeout(() => onFinishRef.current(), 220);
         }
         return;
       }
@@ -201,7 +227,7 @@ export const BattleReplayOverlay: React.FC<BattleReplayOverlayProps> = ({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [paused, speedMult, currentIndex, currentEvent, safeEvents.length, onFinish]);
+  }, [paused, speedMult, currentIndex, currentEvent, safeEvents.length]);
 
   if (!currentEvent) return null;
 
@@ -353,17 +379,7 @@ export const BattleReplayOverlay: React.FC<BattleReplayOverlayProps> = ({
           </defs>
 
           <g className="cinema-camera-smooth" style={{ transform: cameraTransform }}>
-            {spherePath && <path d={spherePath} fill="url(#theaterOceanV6)" stroke="#244c80" strokeWidth={0.9} />}
-
-            {landPaths.map((lp) => (
-              <path
-                key={lp.key}
-                d={lp.d}
-                fill="#1d375e"
-                stroke="#375f96"
-                strokeWidth={0.55}
-              />
-            ))}
+            <ReplayStaticMap spherePath={spherePath} landPaths={landPaths} />
 
             {/* Orbital Ring Overlay for SPACE_LAUNCH & ASAT */}
             {(currentEvent.kind === 'SPACE_LAUNCH' || currentEvent.kind === 'ASAT') && (

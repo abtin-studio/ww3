@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { io as ClientSocket } from 'socket.io-client';
+import { sound } from '../src/utils/sound';
 import {
   castAIVotesOnResolution,
   evaluateAITradeOffer,
@@ -726,5 +727,12 @@ describe('Madar-e-Qodrat v7.0 — Oil Equilibrium, Chokepoint Locks, Skill Econo
       stopTicker();
       httpServer.close();
     }
+  });
+
+  it('synthesizes 23 clean click-free PCM sound buffers without NaN or clipping', () => {
+    const report = sound.selfTestPcm();
+    expect(report.count).toBe(23);
+    expect(report.invalidIds).toEqual([]);
+    expect(report.allValid).toBe(true);
   });
 });
