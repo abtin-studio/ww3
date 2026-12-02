@@ -4,17 +4,42 @@ class TacticalAudio {
   private masterGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private muted: boolean = false;
-  private volume: number = 0.82;
+  private volume: number = 0.88;
 
   constructor() {
     try {
       this.muted = localStorage.getItem('ww3_muted') === '1';
-      const savedVol = Number(localStorage.getItem('madar_volume'));
-      if (!Number.isNaN(savedVol) && savedVol >= 0 && savedVol <= 1) {
-        this.volume = savedVol;
+      const rawVol = localStorage.getItem('madar_volume_v2');
+      if (rawVol !== null && rawVol !== '') {
+        const parsed = Number(rawVol);
+        if (!Number.isNaN(parsed) && parsed >= 0 && parsed <= 1) {
+          this.volume = parsed;
+        }
       }
     } catch {
       this.muted = false;
+    }
+
+    if (typeof window !== 'undefined') {
+      const unlockOnce = () => {
+        this.unlock();
+      };
+      window.addEventListener('pointerdown', unlockOnce, { passive: true, capture: true });
+      window.addEventListener('keydown', unlockOnce, { passive: true, capture: true });
+      window.addEventListener('touchstart', unlockOnce, { passive: true, capture: true });
+    }
+  }
+
+  public unlock(): void {
+    if (this.muted || typeof window === 'undefined') return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!this.ctx) {
+      this.ensureOut();
+    } else if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
     }
   }
 
@@ -27,11 +52,11 @@ class TacticalAudio {
     if (!this.ctx) {
       this.ctx = new AudioCtx();
       this.compressor = this.ctx.createDynamicsCompressor();
-      this.compressor.threshold.value = -16;
-      this.compressor.knee.value = 18;
-      this.compressor.ratio.value = 4;
+      this.compressor.threshold.value = -14;
+      this.compressor.knee.value = 16;
+      this.compressor.ratio.value = 3.5;
       this.compressor.attack.value = 0.004;
-      this.compressor.release.value = 0.18;
+      this.compressor.release.value = 0.16;
 
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.muted ? 0 : this.volume;
@@ -52,14 +77,14 @@ class TacticalAudio {
         b0 = 0.99765 * b0 + white * 0.099046;
         b1 = 0.963 * b1 + white * 0.2965164;
         b2 = 0.57 * b2 + white * 1.0526913;
-        data[i] = (b0 + b1 + b2 + white * 0.1848) * 0.22;
+        data[i] = (b0 + b1 + b2 + white * 0.1848) * 0.25;
       }
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
     if (this.masterGain) {
-      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.02);
+      this.masterGain.gain.value = this.muted ? 0 : this.volume;
     }
     return {
       ctx: this.ctx,
@@ -83,12 +108,14 @@ class TacticalAudio {
   public setVolume(v: number): number {
     this.volume = Math.max(0, Math.min(1, v));
     try {
-      localStorage.setItem('madar_volume', String(this.volume));
+      localStorage.setItem('madar_volume_v2', String(this.volume));
     } catch {
       // ignore
     }
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.02);
+      const t = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(t);
+      this.masterGain.gain.setValueAtTime(this.muted ? 0 : this.volume, t);
     }
     return this.volume;
   }
@@ -117,7 +144,9 @@ class TacticalAudio {
       // ignore
     }
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.02);
+      const t = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(t);
+      this.masterGain.gain.setValueAtTime(this.muted ? 0 : this.volume, t);
     }
     return this.muted;
   }
@@ -130,14 +159,14 @@ class TacticalAudio {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(680, t);
-    osc.frequency.exponentialRampToValueAtTime(340, t + 0.042);
-    gain.gain.setValueAtTime(0.032, t);
-    gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.046);
+    osc.frequency.setValueAtTime(720, t);
+    osc.frequency.exponentialRampToValueAtTime(360, t + 0.048);
+    gain.gain.setValueAtTime(0.068, t);
+    gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.052);
     osc.connect(gain);
     gain.connect(out);
     osc.start(t);
-    osc.stop(t + 0.05);
+    osc.stop(t + 0.056);
   }
 
   public playRadarPing(): void {

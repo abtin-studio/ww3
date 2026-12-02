@@ -640,7 +640,7 @@ export function proposeNewRoundAIResolutions(
 ): void {
   if (!room.settings.enableAINations) return;
   if (room.resolutions.filter((r) => r.status === 'ACTIVE').length >= 2) return;
-  if (Math.random() > 0.78) return;
+  if (room.resolutions.length > 0 && Math.random() > 0.78) return;
 
   const aiCountries = Object.values(room.countries).filter(
     (c) => c.playerId === null && !c.isEliminated
@@ -720,26 +720,40 @@ export function proposeNewRoundAIResolutions(
   }
 
   // 2. Otherwise target expansionists, nuclear proliferators, or intense rivals
-  const candidates = ALL_COUNTRY_IDS.filter((id) => {
-    const c = room.countries[id];
-    if (!c || id === proposer.id || c.isEliminated || proposer.allies.includes(id)) return false;
-    if (proposer.diplomaticCommitments?.[`NO_SANCTION:${id}`] && proposer.diplomaticCommitments[`NO_SANCTION:${id}`]! >= room.round) {
-      return false;
-    }
-    const alreadyTargeted = room.resolutions.some(
-      (r) => r.status === 'ACTIVE' && r.target === id
-    );
-    if (alreadyTargeted) return false;
-    const conqueredCount = Object.values(room.minorNations).filter((m) => m.conqueredBy === id).length;
-    return (
-      id === runawayHegemonId ||
-      conqueredCount >= 2 ||
-      c.devastation >= 30 ||
-      proposer.relations[id] <= -42
-    );
-  });
+  const proposerOrder = [proposer, ...activeAIs.filter((a) => a.id !== proposer.id)];
+  let chosenProposer: CountryState | null = null;
+  let candidates: CountryId[] = [];
 
-  if (candidates.length === 0) return;
+  for (const candProposer of proposerOrder) {
+    const found = ALL_COUNTRY_IDS.filter((id) => {
+      const c = room.countries[id];
+      if (!c || id === candProposer.id || c.isEliminated || candProposer.allies.includes(id)) return false;
+      if (
+        candProposer.diplomaticCommitments?.[`NO_SANCTION:${id}`] &&
+        candProposer.diplomaticCommitments[`NO_SANCTION:${id}`]! >= room.round
+      ) {
+        return false;
+      }
+      const alreadyTargeted = room.resolutions.some(
+        (r) => r.status === 'ACTIVE' && r.target === id
+      );
+      if (alreadyTargeted) return false;
+      const conqueredCount = Object.values(room.minorNations).filter((m) => m.conqueredBy === id).length;
+      return (
+        id === runawayHegemonId ||
+        conqueredCount >= 2 ||
+        c.devastation >= 30 ||
+        candProposer.relations[id] <= -42
+      );
+    });
+    if (found.length > 0) {
+      chosenProposer = candProposer;
+      candidates = found;
+      break;
+    }
+  }
+
+  if (!chosenProposer || candidates.length === 0) return;
   const enemy = room.countries[candidates[Math.floor(Math.random() * Math.min(3, candidates.length))]];
   const conqueredCount = Object.values(room.minorNations).filter((m) => m.conqueredBy === enemy.id).length;
   const kind: ResolutionKind =
@@ -753,18 +767,18 @@ export function proposeNewRoundAIResolutions(
 
   const titleFa =
     kind === 'IAEA_INSPECTION'
-      ? `پرونده بازرسی فوری آژانس (IAEA) به پیشنهاد ${proposer.nameFa} علیه ${enemy.nameFa}`
+      ? `پرونده بازرسی فوری آژانس (IAEA) به پیشنهاد ${chosenProposer.nameFa} علیه ${enemy.nameFa}`
       : kind === 'ARMS_EMBARGO'
-      ? `قطعنامه تحریم تسلیحاتی علیه ${enemy.nameFa} به پیشنهاد ${proposer.nameFa}`
+      ? `قطعنامه تحریم تسلیحاتی علیه ${enemy.nameFa} به پیشنهاد ${chosenProposer.nameFa}`
       : kind === 'GLOBAL_SANCTION'
-      ? `قطعنامه تحریم اقتصادی شورای امنیت به پیشنهاد ${proposer.nameFa} علیه ${enemy.nameFa}`
-      : `قطعنامه محکومیت توسعه‌طلبی نظامی ${enemy.nameFa} به پیشنهاد ${proposer.nameFa}`;
+      ? `قطعنامه تحریم اقتصادی شورای امنیت به پیشنهاد ${chosenProposer.nameFa} علیه ${enemy.nameFa}`
+      : `قطعنامه محکومیت توسعه‌طلبی نظامی ${enemy.nameFa} به پیشنهاد ${chosenProposer.nameFa}`;
 
   const vetoable = isVetoableResolution(kind);
   const newRes: UNResolution = {
     id: uid('un-ai'),
     round: room.round,
-    proposer: proposer.id,
+    proposer: chosenProposer.id,
     target: enemy.id,
     kind,
     committeeFa:
@@ -782,7 +796,7 @@ export function proposeNewRoundAIResolutions(
         : kind === 'GLOBAL_SANCTION'
         ? 'اعمال تحریم هماهنگ بانکی و تجاری توسط کشورهای موافق (قابل وتو).'
         : 'کاهش ۱۲٪ مشروعیت بین‌المللی و تضعیف روابط خارجی کشور هدف (بدون حق وتو).',
-    votesYes: [proposer.id],
+    votesYes: [chosenProposer.id],
     votesNo: [],
     votesAbstain: [],
     isSecurityCouncilVetoable: vetoable,
@@ -796,8 +810,8 @@ export function proposeNewRoundAIResolutions(
   onAIPoliticalNews?.(
     'رویترز دیپلماتیک (نیویورک)',
     `⚖️ نشست اضطراری سازمان ملل: ${titleFa}`,
-    `سفیر ${proposer.nameFa} پیش‌نویس قطعنامه را ثبت کرد و رای‌گیری آغاز شد.`,
-    [proposer.id, enemy.id]
+    `سفیر ${chosenProposer.nameFa} پیش‌نویس قطعنامه را ثبت کرد و رای‌گیری آغاز شد.`,
+    [chosenProposer.id, enemy.id]
   );
 }
 

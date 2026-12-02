@@ -1,489 +1,828 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ALL_COUNTRY_IDS } from '../../shared/realWorldData';
+import React, { useEffect, useState } from 'react';
 import {
-  CoalitionDoctrine,
-  CountryId,
-  CountryState,
-  GameRoomState,
-  ResolutionKind,
-} from '../../shared/types';
+  Send,
+  Globe,
+  Lock,
+  Check,
+  X,
+  Scale,
+  Shield,
+  Plus,
+  LogOut,
+  FileText,
+  MessageSquare,
+  Handshake,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react';
+import { WEAPONS_CATALOG } from '../../shared/realWorldData';
+import { CoalitionDoctrine, CountryId, GameRoomState, ResolutionKind } from '../../shared/types';
+import { sound } from '../utils/sound';
 import { CountryFlag } from './CountryFlag';
 
 export type ChatTargetSelection = CountryId | 'GLOBAL' | 'COALITION';
 
+const COALITION_DOCTRINE_LABELS: Record<CoalitionDoctrine, { titleFa: string; descFa: string }> = {
+  DEFENSE_NATO: {
+    titleFa: '🛡️ پیمان دفاع جمعی (سپر نظامی)',
+    descFa: '+۲۰٪ دفاع مشترک، کمک خودکار در دفاع و بازدارندگی اتمی/موشکی',
+  },
+  ECONOMIC_BLOC: {
+    titleFa: '💹 بلوک بازار مشترک (رشد اقتصادی)',
+    descFa: '+$۱۶B درآمد تجاری ماهانه و کاهش هزینه زیرساخت اعضا',
+  },
+  ENERGY_CARTEL: {
+    titleFa: '🛢️ کارتل انرژی و اوپک‌پلاس',
+    descFa: '+۱۸٪ درآمد صادرات نفت/گاز و نفوذ بیشتر بر قیمت نفت جهانی',
+  },
+  TECH_SECURITY: {
+    titleFa: '🛰️ اتحاد فناوری، فضا و اطلاعات',
+    descFa: 'تبادل اطلاعات راداری و تخفیف چشمگیر ارتقای دکترین و فضا',
+  },
+};
+
 interface DiplomacyChatPanelProps {
-  me?: CountryState | null;
-  myCountryId?: CountryId | null;
   room: GameRoomState;
-  isGM?: boolean;
-  activeChatTarget?: ChatTargetSelection;
-  onChangeChatTarget?: (target: ChatTargetSelection) => void;
+  myCountryId: CountryId | null;
+  isGM: boolean;
+  initialSubTab?: 'CHAT' | 'UN' | 'PACTS';
+  activeChatTarget: ChatTargetSelection;
+  onChangeChatTarget: (target: ChatTargetSelection) => void;
+  unreadChatCount?: number;
+  unreadUnCount?: number;
+  unreadPactsCount?: number;
   onSendChat: (
     channel: 'GLOBAL' | 'COALITION' | 'DIRECT' | 'GM_WHISPER',
     text: string,
     toCountry?: CountryId
   ) => void;
-  onProposeResolution: (target: CountryId, kind: ResolutionKind) => void;
-  onVoteResolution: (resolutionId: string, vote: 'YES' | 'NO' | 'ABSTAIN' | 'VETO') => void;
   onRespondTrade: (offerId: string, accept: boolean) => void;
   onRespondRequest: (requestId: string, accept: boolean) => void;
+  onVoteResolution: (resolutionId: string, vote: 'YES' | 'NO' | 'ABSTAIN' | 'VETO') => void;
+  onProposeResolution: (target: CountryId, kind: ResolutionKind) => void;
   onCreateCoalition: (nameFa: string, doctrine?: CoalitionDoctrine) => void;
+  onInviteCoalition?: (targetCountry: CountryId) => void;
   onJoinCoalition: (coalitionId: string) => void;
   onLeaveCoalition: () => void;
-  onInviteCoalition?: (targetCountry: CountryId) => void;
-  initialSubTab?: 'CHAT' | 'UN' | 'PACTS';
-  unreadChatCount?: number;
-  unreadUnCount?: number;
-  unreadPactsCount?: number;
 }
 
-const DOCTRINE_LABELS: Record<CoalitionDoctrine, { title: string; bonus: string }> = {
-  DEFENSE_NATO: { title: '🛡️ پیمان دفاع جمعی', bonus: '+۱۲٪ توان پدافند و رهگیری اعضا' },
-  ECONOMIC_BLOC: { title: '💼 اتحادیه بازار مشترک', bonus: '+$۱۴B به ازای هر عضو برای ائتلاف' },
-  ENERGY_CARTEL: { title: '🛢️ کارتل هماهنگ انرژی', bonus: '+۲۰٪ درآمد صادرات نفت و گاز اعضا' },
-  TECH_SECURITY: { title: '🛰️ کنسرسیوم فناوری و فضا', bonus: '-۱۲٪ هزینه ارتقای فناوری و ماهواره' },
-};
+const QUICK_CABLES = [
+  '🤝 سلام؛ پیشنهاد صلح، دوستی و بهبود روابط دوجانبه داریم.',
+  '⚠️ هشدار راهبردی: فوراً تحرکات و تحریم‌ها علیه ما را متوقف کنید!',
+  '🛢️ آماده قرارداد دوجانبه نفت، غذا و تسلیحات هستیم.',
+  '🛡️ اعضای ائتلاف! برای رای‌گیری شورای امنیت هماهنگ شوید.',
+];
 
 export const DiplomacyChatPanel: React.FC<DiplomacyChatPanelProps> = ({
-  me: meProp,
-  myCountryId,
   room,
-  isGM = false,
+  myCountryId,
+  isGM,
+  initialSubTab,
   activeChatTarget,
   onChangeChatTarget,
-  onSendChat,
-  onProposeResolution,
-  onVoteResolution,
-  onRespondTrade,
-  onRespondRequest,
-  onCreateCoalition,
-  onJoinCoalition,
-  onLeaveCoalition,
-  onInviteCoalition,
-  initialSubTab = 'CHAT',
   unreadChatCount = 0,
   unreadUnCount = 0,
   unreadPactsCount = 0,
+  onSendChat,
+  onRespondTrade,
+  onRespondRequest,
+  onVoteResolution,
+  onProposeResolution,
+  onCreateCoalition,
+  onInviteCoalition,
+  onJoinCoalition,
+  onLeaveCoalition,
 }) => {
-  const me = meProp || (myCountryId ? room.countries[myCountryId] : null) || null;
-  const [subTab, setSubTab] = useState<'CHAT' | 'UN' | 'PACTS'>(initialSubTab);
-  const [localTarget, setLocalTarget] = useState<ChatTargetSelection>('GLOBAL');
-  const currentTarget = activeChatTarget ?? localTarget;
-  const setTarget = (t: ChatTargetSelection) => {
-    setLocalTarget(t);
-    onChangeChatTarget?.(t);
-  };
-
-  const [chatText, setChatText] = useState('');
-  const [unKind, setUnKind] = useState<ResolutionKind>('GLOBAL_SANCTION');
-  const [unTarget, setUnTarget] = useState<CountryId>(
-    () => ALL_COUNTRY_IDS.find((id) => id !== me?.id && !room.countries[id]?.isEliminated) || 'US'
-  );
-  const [showUnArchive, setShowUnArchive] = useState(false);
-
+  const [subView, setSubView] = useState<'CHAT' | 'PACTS' | 'UN'>(initialSubTab || 'CHAT');
+  const [text, setText] = useState('');
   const [newCoalitionName, setNewCoalitionName] = useState('');
   const [newCoalitionDoctrine, setNewCoalitionDoctrine] = useState<CoalitionDoctrine>('DEFENSE_NATO');
-  const [inviteTarget, setInviteTarget] = useState<CountryId>(
-    () => ALL_COUNTRY_IDS.find((id) => id !== me?.id && !room.countries[id]?.coalitionId) || 'DE'
-  );
+  const [inviteTargetId, setInviteTargetId] = useState<CountryId>('DE');
+  const [unProposeTarget, setUnProposeTarget] = useState<CountryId>('RU');
+  const [unProposeKind, setUnProposeKind] = useState<ResolutionKind>('GLOBAL_SANCTION');
+  const [showArchive, setShowArchive] = useState(false);
 
   useEffect(() => {
-    setSubTab(initialSubTab);
+    if (initialSubTab) {
+      setSubView(initialSubTab);
+    }
   }, [initialSubTab]);
 
+  const me = myCountryId ? room.countries[myCountryId] : null;
+  const myCoalition = me?.coalitionId ? room.coalitions[me.coalitionId] : null;
+
   useEffect(() => {
-    if (activeChatTarget && activeChatTarget !== 'GLOBAL' && activeChatTarget !== 'COALITION') {
-      setSubTab('CHAT');
+    if (activeChatTarget === 'COALITION' && !myCoalition) {
+      onChangeChatTarget('GLOBAL');
     }
-  }, [activeChatTarget]);
+  }, [activeChatTarget, myCoalition, onChangeChatTarget]);
 
-  const channel: 'GLOBAL' | 'COALITION' | 'DIRECT' | 'GM_WHISPER' =
-    currentTarget === 'GLOBAL'
-      ? 'GLOBAL'
-      : currentTarget === 'COALITION'
-      ? 'COALITION'
-      : isGM
-      ? 'GM_WHISPER'
-      : 'DIRECT';
-  const toCountry: CountryId | undefined =
-    currentTarget !== 'GLOBAL' && currentTarget !== 'COALITION' ? currentTarget : undefined;
+  const coalitionInvites = me
+    ? Object.values(room.coalitions).filter(
+        (c) => c.invited?.includes(me.id) && !c.members.includes(me.id)
+      )
+    : [];
 
-  const visibleMessages = useMemo(() => {
-    return (room.messages || []).filter((m) => {
-      if (m.channel === 'GLOBAL') return channel === 'GLOBAL';
-      if (m.channel === 'COALITION') return channel === 'COALITION' && m.coalitionId === me?.coalitionId;
-      if (m.channel === 'GM_WHISPER') {
-        return channel === 'GM_WHISPER' || (channel === 'DIRECT' && (m.toCountry === me?.id || isGM));
-      }
-      if (channel === 'DIRECT' && me && toCountry) {
-        return (
-          (m.fromCountry === me.id && m.toCountry === toCountry) ||
-          (m.fromCountry === toCountry && m.toCountry === me.id)
-        );
-      }
-      return false;
-    });
-  }, [room.messages, channel, toCountry, me, isGM]);
-
-  const activeResolutions = useMemo(
-    () => (room.resolutions || []).filter((r) => r.status === 'ACTIVE'),
-    [room.resolutions]
+  const incomingRequests = (room.strategicRequests || []).filter(
+    (r) => r.status === 'PENDING' && r.to === myCountryId
   );
-  const archiveResolutions = useMemo(
-    () => (room.resolutions || []).filter((r) => r.status !== 'ACTIVE'),
-    [room.resolutions]
+  const incomingTrades = room.trades.filter(
+    (t) => t.status === 'PENDING' && t.to === myCountryId
+  );
+  const recentTrades = room.trades.slice(0, 5);
+  const activeResolutions = room.resolutions.filter((r) => r.status === 'ACTIVE');
+  const archivedResolutions = room.resolutions.filter((r) => r.status !== 'ACTIVE');
+  const p5Members = Object.values(room.countries).filter((c) => c.isUNVetoMember && !c.isEliminated);
+  const pendingPactsTotal = incomingRequests.length + incomingTrades.length + coalitionInvites.length;
+  const invitableCountries = Object.values(room.countries).filter(
+    (c) => c.id !== myCountryId && !c.isEliminated && !myCoalition?.members.includes(c.id)
   );
 
-  const p5Members = useMemo(
-    () => Object.values(room.countries).filter((c) => c.isUNVetoMember),
-    [room.countries]
-  );
+  const filteredMessages = room.messages.filter((m) => {
+    if (activeChatTarget === 'GLOBAL') return m.channel === 'GLOBAL';
+    if (activeChatTarget === 'COALITION') {
+      return m.channel === 'COALITION' && m.coalitionId === myCoalition?.id;
+    }
+    if (isGM) {
+      return m.fromCountry === activeChatTarget || m.toCountry === activeChatTarget;
+    }
+    return (
+      m.channel !== 'GLOBAL' &&
+      m.channel !== 'COALITION' &&
+      ((m.fromCountry === myCountryId && m.toCountry === activeChatTarget) ||
+        (m.fromCountry === activeChatTarget && m.toCountry === myCountryId) ||
+        (m.channel === 'GM_WHISPER' && m.toCountry === myCountryId))
+    );
+  });
 
-  const pendingTradesForMe = useMemo(
-    () => (room.trades || []).filter((t) => me && t.to === me.id && t.status === 'PENDING'),
-    [room.trades, me]
-  );
-  const pendingRequestsForMe = useMemo(
-    () => (room.strategicRequests || []).filter((r) => me && r.to === me.id && r.status === 'PENDING'),
-    [room.strategicRequests, me]
-  );
+  const dispatchMessage = (msgText: string) => {
+    if (!msgText.trim()) return;
+    sound.playClick();
+    if (activeChatTarget === 'GLOBAL') {
+      onSendChat('GLOBAL', msgText);
+    } else if (activeChatTarget === 'COALITION') {
+      onSendChat('COALITION', msgText);
+    } else if (isGM) {
+      onSendChat('GM_WHISPER', msgText, activeChatTarget);
+    } else {
+      onSendChat('DIRECT', msgText, activeChatTarget);
+    }
+  };
 
-  const quickCables = [
-    'سلام، پیشنهاد پیمان تجارت آزاد گمرکی دارم',
-    'در شورای امنیت قطعنامه علیه دشمن را وتو نکنید',
-    'وضعیت فعلی تنگه و قیمت نفت را هماهنگ کنیم',
-    'دعوت به پیوستن به ائتلاف استراتژیک',
-    'پیشنهاد آتش‌بس و معاهده صلح دارم',
-  ];
-
-  const handleSend = (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (!chatText.trim()) return;
-    onSendChat(channel, chatText.trim(), toCountry);
-    setChatText('');
+  const submitMsg = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!text.trim()) return;
+    dispatchMessage(text);
+    setText('');
   };
 
   return (
-    <div className="glass-panel rounded-2xl p-3.5 sm:p-4 text-slate-100 flex flex-col h-full space-y-3" dir="rtl">
-      {/* Main Sub-Tabs with Live Unread Badges */}
-      <div className="grid grid-cols-3 gap-1 bg-slate-950/80 p-1 rounded-xl border border-slate-800">
+    <div className="space-y-3.5 animate-panel-in">
+      {/* 3 Sub-Tabs: Messenger / Pacts & Coalitions / UN Chamber */}
+      <div className="grid grid-cols-3 gap-1.5 glass-panel p-1.5 rounded-2xl text-xs sm:text-sm font-black">
         <button
           type="button"
-          onClick={() => setSubTab('CHAT')}
-          className={`relative py-1.5 rounded-lg text-[11px] font-extrabold transition ${
-            subTab === 'CHAT' ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50' : 'text-slate-400'
+          onClick={() => {
+            sound.playTabSwitch();
+            setSubView('CHAT');
+          }}
+          className={`py-2.5 px-2 rounded-xl flex items-center justify-center gap-1.5 relative transition ${
+            subView === 'CHAT'
+              ? 'bg-cyan-500 text-slate-950 shadow'
+              : 'text-slate-300 hover:bg-slate-800/70'
           }`}
         >
-          💬 گفتگو و مذاکره
-          {unreadChatCount > 0 && (
-            <span className="mr-1 px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[9px]">{unreadChatCount}</span>
+          <MessageSquare className="w-4 h-4 shrink-0" />
+          <span>پیام‌رسان</span>
+          {unreadChatCount > 0 && subView !== 'CHAT' && (
+            <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-mono">
+              {unreadChatCount}
+            </span>
           )}
         </button>
+
         <button
           type="button"
-          onClick={() => setSubTab('UN')}
-          className={`relative py-1.5 rounded-lg text-[11px] font-extrabold transition ${
-            subTab === 'UN' ? 'bg-amber-500/20 text-amber-200 border border-amber-400/50' : 'text-slate-400'
+          onClick={() => {
+            sound.playTabSwitch();
+            setSubView('PACTS');
+          }}
+          className={`py-2.5 px-2 rounded-xl flex items-center justify-center gap-1.5 relative transition ${
+            subView === 'PACTS'
+              ? 'bg-emerald-500 text-slate-950 shadow'
+              : 'text-slate-300 hover:bg-slate-800/70'
           }`}
         >
-          🏛️ سازمان ملل ({activeResolutions.length})
-          {unreadUnCount > 0 && (
-            <span className="mr-1 px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 text-[9px]">{unreadUnCount}</span>
+          <Handshake className="w-4 h-4 shrink-0" />
+          <span>پیمان‌ها ({pendingPactsTotal})</span>
+          {(unreadPactsCount > 0 || pendingPactsTotal > 0) && subView !== 'PACTS' && (
+            <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-mono">
+              {pendingPactsTotal || unreadPactsCount}
+            </span>
           )}
         </button>
+
         <button
           type="button"
-          onClick={() => setSubTab('PACTS')}
-          className={`relative py-1.5 rounded-lg text-[11px] font-extrabold transition ${
-            subTab === 'PACTS' ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50' : 'text-slate-400'
+          onClick={() => {
+            sound.playTabSwitch();
+            setSubView('UN');
+          }}
+          className={`py-2.5 px-2 rounded-xl flex items-center justify-center gap-1.5 relative transition ${
+            subView === 'UN'
+              ? 'bg-amber-400 text-slate-950 shadow'
+              : 'text-slate-300 hover:bg-slate-800/70'
           }`}
         >
-          🤝 پیمان‌ها و ائتلاف
-          {(pendingTradesForMe.length + pendingRequestsForMe.length + unreadPactsCount) > 0 && (
-            <span className="mr-1 px-1.5 py-0.2 rounded-full bg-emerald-500 text-slate-950 text-[9px]">
-              {pendingTradesForMe.length + pendingRequestsForMe.length + unreadPactsCount}
+          <Scale className="w-4 h-4 shrink-0" />
+          <span>شورای امنیت ({activeResolutions.length})</span>
+          {(unreadUnCount > 0 || activeResolutions.length > 0) && subView !== 'UN' && (
+            <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-mono">
+              {unreadUnCount || activeResolutions.length}
             </span>
           )}
         </button>
       </div>
 
-      {/* SUBTAB 1: DIPLOMATIC & AI INTERACTIVE CHAT */}
-      {subTab === 'CHAT' && (
-        <div className="flex-1 flex flex-col min-h-0 space-y-2.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setTarget('GLOBAL')}
-              className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border ${
-                currentTarget === 'GLOBAL'
-                  ? 'bg-cyan-950 border-cyan-400 text-cyan-200'
-                  : 'bg-slate-900 border-slate-800 text-slate-400'
-              }`}
-            >
-              🌍 مجمع عمومی
-            </button>
-            <button
-              type="button"
-              disabled={!me?.coalitionId}
-              onClick={() => setTarget('COALITION')}
-              className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border disabled:opacity-40 ${
-                currentTarget === 'COALITION'
-                  ? 'bg-cyan-950 border-cyan-400 text-cyan-200'
-                  : 'bg-slate-900 border-slate-800 text-slate-400'
-              }`}
-            >
-              🛡️ ائتلاف من
-            </button>
-            <select
-              value={toCountry || ''}
-              onChange={(e) => setTarget((e.target.value as CountryId) || 'GLOBAL')}
-              className={`flex-1 min-w-[140px] bg-slate-950 border rounded-lg px-2 py-1 text-[11px] text-white ${
-                toCountry ? 'border-cyan-400' : 'border-slate-700'
-              }`}
-            >
-              <option value="">🔒 انتخاب سفیر برای خط مستقیم...</option>
-              {Object.values(room.countries)
-                .filter((c) => c.id !== me?.id && !c.isEliminated)
-                .map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.nameFa} {c.playerId === null ? '(هوش مصنوعی)' : `(${c.playerName})`}
-                  </option>
-                ))}
-            </select>
-          </div>
-
-          {toCountry && room.countries[toCountry]?.playerId === null && (
-            <div className="flex flex-wrap gap-1">
-              {quickCables.map((cable, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => setChatText(cable)}
-                  className="px-2 py-0.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-[9px] text-cyan-200"
-                >
-                  ⚡ {cable}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {/* Chat Feed */}
-          <div className="flex-1 min-h-[220px] max-h-[340px] overflow-y-auto space-y-2 p-2.5 rounded-xl bg-slate-950/75 border border-slate-800/80">
-            {visibleMessages.length === 0 ? (
-              <div className="text-center text-[11px] text-slate-500 py-10">
-                هنوز پیامی در این کانال ردوبدل نشده است. با سفرای کشورها یا هوش مصنوعی مستقیماً مذاکره کنید!
-              </div>
-            ) : (
-              visibleMessages.map((m) => {
-                const isMine = me && m.fromCountry === me.id;
-                return (
-                  <div key={m.id} className={`flex flex-col ${isMine ? 'items-start' : 'items-end'}`}>
-                    <div
-                      className={`max-w-[88%] rounded-xl px-3 py-2 text-[11px] border ${
-                        isMine
-                          ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-50'
-                          : m.channel === 'GM_WHISPER'
-                          ? 'bg-amber-950/60 border-amber-400/50 text-amber-100'
-                          : 'bg-slate-900 border-slate-700/80 text-slate-100'
-                      }`}
-                    >
-                      <div className="text-[9px] font-bold text-cyan-300 mb-0.5">{m.fromName}</div>
-                      <div className="leading-relaxed">{m.text}</div>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          <form onSubmit={handleSend} className="flex gap-1.5">
-            <input
-              type="text"
-              value={chatText}
-              onChange={(e) => setChatText(e.target.value)}
-              placeholder={
-                toCountry
-                  ? 'یادداشت رسمی دیپلماتیک یا درخواست معامله بنویسید...'
-                  : 'پیام خود را بنویسید...'
-              }
-              className="flex-1 bg-slate-950 border border-slate-700 focus:border-cyan-400 rounded-xl px-3 py-2 text-xs text-white outline-none"
-            />
-            <button
-              type="submit"
-              className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-xs font-extrabold text-slate-950"
-            >
-              ارسال
-            </button>
-          </form>
-        </div>
+      {/* Quick Action Alert strip if viewing CHAT while trades/requests/UN need attention */}
+      {subView === 'CHAT' && pendingPactsTotal > 0 && (
+        <button
+          type="button"
+          onClick={() => {
+            sound.playTabSwitch();
+            setSubView('PACTS');
+          }}
+          className="w-full p-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-amber-200 text-xs sm:text-sm font-bold flex items-center justify-between"
+        >
+          <span>📨 {pendingPactsTotal} درخواست راهبردی، دعوت ائتلاف یا معاهده منتظر پاسخ شماست</span>
+          <span className="underline">مشاهده ←</span>
+        </button>
       )}
 
-      {/* SUBTAB 2: PRESTIGIOUS UNITED NATIONS CHAMBER & ARCHIVE */}
-      {subTab === 'UN' && (
-        <div className="flex-1 overflow-y-auto space-y-3 pr-0.5">
-          <div className="rounded-xl bg-gradient-to-l from-slate-900 via-[#0a1930] to-slate-900 border border-amber-500/35 p-3 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-black text-amber-200">🏛️ تالار شورای امنیت و مجمع عمومی سازمان ملل</span>
-              <span className="text-[10px] text-slate-400">۵ عضو دائم با حق وتو</span>
+      {/* =====================================================================
+          SUB-VIEW: PACTS, REQUESTS, TRADES & COALITIONS
+      ===================================================================== */}
+      {subView === 'PACTS' && (
+        <div className="space-y-3.5 animate-card-pop">
+          {/* Coalition Invites Banner */}
+          {coalitionInvites.map((inv) => (
+            <div
+              key={inv.id}
+              className="p-3.5 rounded-2xl bg-indigo-500/20 border border-indigo-400/50 flex items-center justify-between gap-2 text-xs sm:text-sm"
+            >
+              <div className="space-y-0.5">
+                <div className="font-bold text-indigo-100">
+                  🛡️ دعوت‌نامه رسمی برای پیوستن به «{inv.nameFa}» دریافت شده است!
+                </div>
+                {inv.doctrine && COALITION_DOCTRINE_LABELS[inv.doctrine] && (
+                  <div className="text-xs text-indigo-200/90">
+                    {COALITION_DOCTRINE_LABELS[inv.doctrine].titleFa}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  sound.playDiplomacy();
+                  onJoinCoalition(inv.id);
+                }}
+                className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm shrink-0"
+              >
+                پذیرش عضویت
+              </button>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {p5Members.map((p5) => {
-                const cooledDown = (p5.lastVetoRound || 0) >= room.round - 1 && (p5.lastVetoRound || 0) > 0;
+          ))}
+
+          {/* Incoming Smart Strategic Requests from Players */}
+          {incomingRequests.length > 0 && (
+            <div className="bg-amber-950/35 border border-amber-400/45 rounded-2xl p-3.5 space-y-2.5">
+              <h3 className="text-xs sm:text-sm font-black text-amber-300 flex items-center gap-1.5">
+                <FileText className="w-4 h-4" />
+                درخواست‌های راهبردی روی میز فرماندهی شما ({incomingRequests.length})
+              </h3>
+              {incomingRequests.map((req) => {
+                const sender = room.countries[req.from];
                 return (
                   <div
-                    key={p5.id}
-                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[10px] ${
-                      cooledDown
-                        ? 'bg-amber-950/40 border-amber-500/40 text-amber-200'
-                        : 'bg-slate-950/80 border-slate-700 text-slate-200'
-                    }`}
+                    key={req.id}
+                    className="p-3 rounded-xl bg-[#07101e] border border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs sm:text-sm"
                   >
-                    <CountryFlag countryId={p5.id} size="xs" />
-                    <span className="font-bold">{p5.nameFa}</span>
-                    {cooledDown && <span className="text-[9px] text-amber-300">(تازه وتو کرده)</span>}
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <CountryFlag countryId={sender.id} size="sm" />
+                        <span className="font-black text-white">از سوی {sender.nameFa}:</span>
+                        <span
+                          className={`px-2 py-0.5 rounded text-xs font-bold ${
+                            req.leverage === 'COERCIVE_PRESSURE'
+                              ? 'bg-rose-500/20 text-rose-300'
+                              : 'bg-emerald-500/20 text-emerald-300'
+                          }`}
+                        >
+                          {req.leverage === 'COERCIVE_PRESSURE'
+                            ? '⚠️ همراه با فشار نظامی'
+                            : req.offeredCashB > 0
+                            ? `🤝 مشوق مالی: +$${req.offeredCashB}B`
+                            : '🤝 پیشنهاد دیپلماتیک'}
+                        </span>
+                      </div>
+                      <div className="text-slate-200 font-bold mt-1">{req.summaryFa}</div>
+                    </div>
+                    <div className="flex gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sound.playDiplomacy();
+                          onRespondRequest(req.id, true);
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-1"
+                      >
+                        <Check className="w-4 h-4" /> موافقت و اجرا
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sound.playClick();
+                          onRespondRequest(req.id, false);
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 font-bold text-xs sm:text-sm flex items-center gap-1"
+                      >
+                        <X className="w-4 h-4" /> رد درخواست
+                      </button>
+                    </div>
                   </div>
                 );
               })}
             </div>
-          </div>
+          )}
 
+          {/* Coalitions Hub & Doctrine Creation */}
           {me && !me.isEliminated && (
-            <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-3 space-y-2">
-              <div className="text-xs font-extrabold text-cyan-200">📜 ثبت پیش‌نویس قطعنامه جدید</div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                <select
-                  value={unKind}
-                  onChange={(e) => setUnKind(e.target.value as ResolutionKind)}
-                  className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-white"
-                >
-                  <option value="GLOBAL_SANCTION">🚫 تحریم اقتصادی (شورای امنیت — قابل وتو)</option>
-                  <option value="ARMS_EMBARGO">🎖️ تحریم تسلیحاتی +۳۵٪ هزینه (قابل وتو)</option>
-                  <option value="IAEA_INSPECTION">☢️ بازرسی اتمی IAEA (شورای امنیت — قابل وتو)</option>
-                  <option value="CONDEMN_AGGRESSION">📢 محکومیت تجاوز (مجمع عمومی — بدون وتو)</option>
-                  <option value="CEASEFIRE_DEMAND">🕊️ طرح آتش‌بس -۱۸ تنش (بدون وتو)</option>
-                  <option value="OPEC_OIL_CUT">🛢️ کاهش سهمیه نفت +$22 (بدون وتو)</option>
-                  <option value="OPEC_OIL_BOOST">📉 افزایش عرضه نفت -$18 (بدون وتو)</option>
-                  <option value="EMERGENCY_AID_PACKAGE">🏥 بسته امداد $45B برای هدف (بدون وتو)</option>
-                </select>
-                <select
-                  value={unTarget}
-                  onChange={(e) => setUnTarget(e.target.value as CountryId)}
-                  className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-white"
-                >
-                  {Object.values(room.countries)
-                    .filter((c) => !c.isEliminated)
-                    .map((c) => (
+            <div className="glass-card rounded-2xl p-3.5 space-y-3">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div className="text-xs sm:text-sm font-black text-cyan-300 flex items-center gap-1.5">
+                  <Shield className="w-4 h-4" />
+                  {myCoalition
+                    ? `ائتلاف شما: «${myCoalition.nameFa}»`
+                    : 'ائتلاف‌های منطقه‌ای و جهانی'}
+                </div>
+                {myCoalition && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound.playClick();
+                      onLeaveCoalition();
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-xs font-bold flex items-center gap-1"
+                  >
+                    <LogOut className="w-3.5 h-3.5" /> خروج از ائتلاف
+                  </button>
+                )}
+              </div>
+
+              {/* Invite Member Control if in a coalition */}
+              {myCoalition && onInviteCoalition && invitableCountries.length > 0 && (
+                <div className="p-2.5 rounded-xl bg-[#060c18] border border-cyan-500/30 flex flex-wrap items-center gap-2 text-xs sm:text-sm">
+                  <span className="font-bold text-cyan-200">دعوت عضو جدید:</span>
+                  <select
+                    value={inviteTargetId}
+                    onChange={(e) => setInviteTargetId(e.target.value as CountryId)}
+                    className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg bg-[#050a14] border border-slate-700 text-white text-xs sm:text-sm"
+                  >
+                    {invitableCountries.map((c) => (
                       <option key={c.id} value={c.id}>
-                        هدف/محور: {c.nameFa}
+                        {c.nameFa}
                       </option>
                     ))}
-                </select>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound.playTreatySigned();
+                      onInviteCoalition(inviteTargetId);
+                    }}
+                    className="px-3.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs sm:text-sm"
+                  >
+                    ارسال دعوت‌نامه
+                  </button>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                {Object.values(room.coalitions).length === 0 ? (
+                  <div className="text-xs text-slate-400 text-center py-2">
+                    هنوز ائتلافی تأسیس نشده است. می‌توانید اولین ائتلاف استراتژیک را پایه‌گذاری کنید.
+                  </div>
+                ) : (
+                  Object.values(room.coalitions).map((coal) => {
+                    const isMember = coal.members.includes(me.id);
+                    const docInfo = coal.doctrine ? COALITION_DOCTRINE_LABELS[coal.doctrine] : null;
+                    return (
+                      <div
+                        key={coal.id}
+                        className="p-3 rounded-xl bg-[#060c18] border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs sm:text-sm"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-black text-white">{coal.nameFa}</span>
+                            {docInfo && (
+                              <span className="px-2 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-500/35 text-indigo-200 text-xs font-bold">
+                                {docInfo.titleFa}
+                              </span>
+                            )}
+                          </div>
+                          {docInfo && (
+                            <div className="text-xs text-slate-400">{docInfo.descFa}</div>
+                          )}
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            {coal.members.map((mId) => (
+                              <span
+                                key={mId}
+                                className="px-2 py-0.5 rounded bg-slate-800 text-xs text-slate-200 flex items-center gap-1"
+                              >
+                                <CountryFlag countryId={mId} size="xs" />
+                                {room.countries[mId]?.nameFa}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                        {!isMember ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sound.playDiplomacy();
+                              onJoinCoalition(coal.id);
+                            }}
+                            className="px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs sm:text-sm shrink-0"
+                          >
+                            پیوستن
+                          </button>
+                        ) : (
+                          <span className="text-emerald-300 font-bold text-xs shrink-0">عضو رسمی ✓</span>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => onProposeResolution(unTarget, unKind)}
-                className="w-full py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-extrabold text-slate-950"
-              >
-                طرح در صحن علنی سازمان ملل
-              </button>
+
+              {/* Create Coalition with Doctrine Selector */}
+              {!myCoalition && (
+                <div className="space-y-2.5 pt-2.5 border-t border-slate-800">
+                  <div className="text-xs sm:text-sm font-black text-emerald-300">
+                    ➕ تأسیس ائتلاف جدید با دکترین تخصصی ($25B):
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {(Object.keys(COALITION_DOCTRINE_LABELS) as CoalitionDoctrine[]).map((doc) => {
+                      const info = COALITION_DOCTRINE_LABELS[doc];
+                      return (
+                        <button
+                          key={doc}
+                          type="button"
+                          onClick={() => {
+                            sound.playTabSwitch();
+                            setNewCoalitionDoctrine(doc);
+                          }}
+                          className={`p-2.5 rounded-xl border text-right transition ${
+                            newCoalitionDoctrine === doc
+                              ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
+                              : 'bg-[#050a14] border-slate-800 text-slate-300 hover:border-slate-600'
+                          }`}
+                        >
+                          <div className="text-xs sm:text-sm font-black">{info.titleFa}</div>
+                          <div className="text-[11px] opacity-80 mt-0.5">{info.descFa}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      maxLength={32}
+                      value={newCoalitionName}
+                      onChange={(e) => setNewCoalitionName(e.target.value)}
+                      placeholder="نام ائتلاف جدید..."
+                      className="flex-1 px-3 py-2.5 rounded-xl bg-[#050a14] border border-slate-700 text-xs sm:text-sm text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newCoalitionName.trim()) return;
+                        sound.playTreatySigned();
+                        onCreateCoalition(newCoalitionName, newCoalitionDoctrine);
+                        setNewCoalitionName('');
+                      }}
+                      className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-1 shrink-0"
+                    >
+                      <Plus className="w-4 h-4" /> تاسیس ($25B)
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
-          <div className="space-y-2">
-            <div className="text-xs font-extrabold text-white">🗳️ دستور کار فعال ماه جاری ({activeResolutions.length})</div>
+          {/* Incoming Trade & Peace Contracts */}
+          {incomingTrades.length > 0 && (
+            <div className="bg-emerald-950/30 border border-emerald-500/40 rounded-2xl p-3.5 space-y-2.5">
+              <h3 className="text-xs sm:text-sm font-black text-emerald-300">
+                📨 قراردادها و معاهدات منتظر امضای شما ({incomingTrades.length})
+              </h3>
+              {incomingTrades.map((tr) => {
+                const sender = room.countries[tr.from];
+                const wName = tr.weaponId ? WEAPONS_CATALOG[tr.weaponId]?.nameFa : '';
+                return (
+                  <div
+                    key={tr.id}
+                    className="p-3 rounded-xl bg-[#07101e] border border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs sm:text-sm"
+                  >
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <CountryFlag countryId={sender.id} size="sm" />
+                      <span className="font-bold text-white">از طرف {sender.nameFa}:</span>
+                      <span className="text-slate-200">
+                        {tr.offerType === 'PEACE_TREATY'
+                          ? `🕊️ پیشنهاد پیمان صلح و آتش‌بس ۳ ماهه (+$${tr.priceB}B)`
+                          : tr.offerType === 'SECRET_DEFENSE_PACT'
+                          ? `🕵️ پیمان دفاعی محرمانه پشت‌پرده (+$${tr.priceB}B)`
+                          : tr.offerType === 'ALLIANCE'
+                          ? `🤝 پیشنهاد پیمان دفاعی مشترک (+$${tr.priceB}B)`
+                          : tr.offerType === 'ECONOMIC_FREE_TRADE'
+                          ? `💹 موافقت‌نامه تجارت آزاد ($${tr.priceB}B)`
+                          : tr.offerType === 'RESEARCH_PACT'
+                          ? `🔬 پیمان تحقیق و توسعه مشترک ($${tr.priceB}B)`
+                          : tr.offerType === 'WEAPON'
+                          ? `${tr.direction === 'SELL' ? 'فروش' : 'خرید'} ${tr.amount}× «${wName}» ($${tr.priceB}B)`
+                          : `${tr.direction === 'SELL' ? 'فروش' : 'خرید'} ${tr.amount} واحد ${tr.offerType} ($${tr.priceB}B)`}
+                      </span>
+                    </div>
+                    <div className="flex gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sound.playTreatySigned();
+                          onRespondTrade(tr.id, true);
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-1"
+                      >
+                        <Check className="w-4 h-4" /> امضا
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sound.playClick();
+                          onRespondTrade(tr.id, false);
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 font-bold text-xs sm:text-sm flex items-center gap-1"
+                      >
+                        <X className="w-4 h-4" /> رد
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {recentTrades.length > 0 && (
+            <div className="glass-card rounded-2xl p-3.5 space-y-2">
+              <h4 className="text-xs sm:text-sm font-bold text-slate-300">📜 آخرین سوابق معاهدات و درخواست‌ها</h4>
+              {recentTrades.map((t) => (
+                <div
+                  key={t.id}
+                  className="px-3 py-2 rounded-xl bg-[#060c18] border border-slate-800/80 flex items-center justify-between gap-2 text-xs sm:text-sm"
+                >
+                  <span className="text-slate-300 flex items-center gap-1.5 flex-wrap">
+                    <CountryFlag countryId={t.from} size="xs" /> ← <CountryFlag countryId={t.to} size="xs" />:{' '}
+                    {t.responseReasonFa || `پیشنهاد ${t.offerType} ($${t.priceB}B)`}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded font-bold text-xs shrink-0 ${
+                      t.status === 'ACCEPTED'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : t.status === 'REJECTED'
+                        ? 'bg-rose-500/20 text-rose-300'
+                        : 'bg-amber-500/20 text-amber-300'
+                    }`}
+                  >
+                    {t.status === 'ACCEPTED' ? 'امضا شد' : t.status === 'REJECTED' ? 'رد شد' : 'در انتظار'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* =====================================================================
+          SUB-VIEW: PRESTIGIOUS UN SECURITY COUNCIL & GENERAL ASSEMBLY CHAMBER
+      ===================================================================== */}
+      {subView === 'UN' && (
+        <div className="space-y-3.5 animate-card-pop">
+          {/* P5 Security Council Permanent Members Header */}
+          <div className="glass-card border-amber-500/35 rounded-2xl p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <h3 className="text-sm sm:text-base font-black text-amber-300 flex items-center gap-2">
+                <Scale className="w-5 h-5" />
+                تالار رسمی سازمان ملل و شورای امنیت
+              </h3>
+              <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/35 text-xs font-bold text-amber-200">
+                نفت جهانی: ${room.market.oilPriceUsd}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap text-xs text-slate-300">
+              <span className="font-bold text-amber-200">اعضای دائم دارای حق وتو (P5):</span>
+              {p5Members.map((p5) => (
+                <span
+                  key={p5.id}
+                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[#060c18] border border-amber-500/25 font-bold"
+                >
+                  <CountryFlag countryId={p5.id} size="xs" />
+                  {p5.nameFa}
+                </span>
+              ))}
+            </div>
+
+            {/* Quick Propose Resolution Bar + OPEC+ */}
+            {me && !me.isEliminated && (
+              <div className="pt-2.5 border-t border-slate-800 space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <select
+                    value={unProposeKind}
+                    onChange={(e) => setUnProposeKind(e.target.value as ResolutionKind)}
+                    className="sm:col-span-2 px-3 py-2 rounded-xl bg-[#050a14] border border-slate-700 text-white text-xs sm:text-sm font-bold"
+                  >
+                    <option value="GLOBAL_SANCTION">⚖️ تحریم اقتصادی شورای امنیت (قابل وتو)</option>
+                    <option value="ARMS_EMBARGO">🔫 تحریم بین‌المللی تسلیحات (شورای امنیت — قابل وتو)</option>
+                    <option value="CEASEFIRE_DEMAND">🕊️ قطعنامه آتش‌بس و کاهش تنش (بدون وتو)</option>
+                    <option value="IAEA_INSPECTION">☢️ بازرسی هسته‌ای آژانس IAEA (قابل وتو)</option>
+                    <option value="CONDEMN_AGGRESSION">🚨 محکومیت تجاوز نظامی (مجمع عمومی — بدون وتو)</option>
+                    <option value="EMERGENCY_AID_PACKAGE">🏥 بسته بازسازی $45B سازمان ملل (بدون وتو)</option>
+                    <option value="OPEC_OIL_CUT">🛢️ اجلاس اوپک+: افزایش قیمت نفت (+$22) (بدون وتو)</option>
+                    <option value="OPEC_OIL_BOOST">📉 آژانس انرژی: کاهش قیمت نفت (-$18) (بدون وتو)</option>
+                  </select>
+                  <select
+                    value={unProposeTarget}
+                    onChange={(e) => setUnProposeTarget(e.target.value as CountryId)}
+                    className="px-3 py-2 rounded-xl bg-[#050a14] border border-slate-700 text-white text-xs sm:text-sm font-bold"
+                  >
+                    {Object.values(room.countries)
+                      .filter((c) => !c.isEliminated)
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          هدف: {c.nameFa}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sound.playUNGavel();
+                    onProposeResolution(unProposeTarget, unProposeKind);
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-gradient-to-l from-amber-500 to-yellow-400 hover:from-amber-400 hover:to-yellow-300 text-slate-950 font-black text-xs sm:text-sm shadow"
+                >
+                  🏛️ ثبت و طرح رسمی قطعنامه در صحن سازمان ملل
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Active Resolutions Voting List */}
+          <div className="glass-card border-amber-500/30 rounded-2xl p-3.5 space-y-2.5">
+            <h4 className="text-xs sm:text-sm font-black text-amber-300">
+              🗳️ قطعنامه‌های در حال رأی‌گیری ({activeResolutions.length})
+            </h4>
             {activeResolutions.length === 0 ? (
-              <div className="rounded-xl bg-slate-900/50 border border-slate-800 p-4 text-center text-[11px] text-slate-400">
-                در حال حاضر قطعنامه فعالی در صحن علنی وجود ندارد.
+              <div className="p-4 rounded-xl bg-[#060c18] border border-slate-800 text-xs sm:text-sm text-slate-400 text-center">
+                در حال حاضر قطعنامه فعالی در صحن علنی وجود ندارد. از بالا قطعنامه جدید ثبت کنید.
               </div>
             ) : (
               activeResolutions.map((res) => {
-                const vetoable =
+                const vetoEligible =
                   res.isSecurityCouncilVetoable ??
-                  (res.kind === 'GLOBAL_SANCTION' || res.kind === 'IAEA_INSPECTION' || res.kind === 'ARMS_EMBARGO');
-                const myVoteYes = me && res.votesYes.includes(me.id);
-                const myVoteNo = me && res.votesNo.includes(me.id);
-                const myVoteAbs = me && (res.votesAbstain || []).includes(me.id);
-                const totalVotes = Math.max(1, res.votesYes.length + res.votesNo.length + (res.votesAbstain?.length || 0));
-                const yesPct = Math.round((res.votesYes.length / totalVotes) * 100);
-                const noPct = Math.round((res.votesNo.length / totalVotes) * 100);
+                  (res.kind === 'GLOBAL_SANCTION' ||
+                    res.kind === 'ARMS_EMBARGO' ||
+                    res.kind === 'IAEA_INSPECTION');
+                const canVeto = Boolean(me?.isUNVetoMember) && vetoEligible;
+                const p5Protectors = vetoEligible
+                  ? Object.values(room.countries).filter(
+                      (c) =>
+                        c.isUNVetoMember &&
+                        !c.isEliminated &&
+                        c.id !== res.proposer &&
+                        (c.id === res.target || c.allies.includes(res.target))
+                    )
+                  : [];
 
                 return (
-                  <div key={res.id} className="rounded-xl bg-slate-900/90 border border-cyan-500/35 p-3 space-y-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="px-2 py-0.5 rounded bg-slate-800 text-[9px] font-bold text-cyan-300">
-                            {res.committeeFa}
-                          </span>
+                  <div
+                    key={res.id}
+                    className="p-3.5 rounded-2xl bg-[#060c18] border border-slate-800 space-y-2.5 text-xs sm:text-sm"
+                  >
+                    <div className="flex items-start justify-between flex-wrap gap-2">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-bold text-amber-300">{res.committeeFa}</span>
                           <span
-                            className={`px-2 py-0.5 rounded text-[9px] font-bold ${
-                              vetoable
-                                ? 'bg-rose-950/70 border border-rose-500/40 text-rose-200'
-                                : 'bg-emerald-950/70 border border-emerald-500/40 text-emerald-200'
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                              vetoEligible
+                                ? 'bg-rose-500/15 border border-rose-500/35 text-rose-200'
+                                : 'bg-emerald-500/15 border border-emerald-500/35 text-emerald-200'
                             }`}
                           >
-                            {vetoable ? '🔒 قابل وتو در شورا' : '🌐 اکثریت مجمع (بدون وتو)'}
+                            {vetoEligible ? 'شورای امنیت • قابل وتو P5' : 'مجمع عمومی • بدون حق وتو'}
                           </span>
                         </div>
-                        <div className="text-xs font-extrabold text-white mt-1">{res.titleFa}</div>
-                        <div className="text-[10px] text-slate-300 mt-0.5">{res.effectSummaryFa}</div>
+                        <div className="font-black text-white text-sm">{res.titleFa}</div>
+                        <div className="text-xs text-slate-300">{res.effectSummaryFa}</div>
                       </div>
+                      <CountryFlag countryId={res.target} size="md" />
                     </div>
 
-                    <div className="space-y-1">
-                      <div className="flex justify-between text-[10px] font-mono">
-                        <span className="text-emerald-300">موافق: {res.votesYes.length}</span>
-                        <span className="text-slate-400">ممتنع: {res.votesAbstain?.length || 0}</span>
-                        <span className="text-rose-300">مخالف: {res.votesNo.length}</span>
-                      </div>
-                      <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden flex">
-                        <div className="bg-emerald-500 h-full" style={{ width: `${yesPct}%` }} />
-                        <div className="bg-rose-500 h-full" style={{ width: `${noPct}%` }} />
-                      </div>
+                    {/* Voter Breakdown with Flags */}
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                      <span className="text-emerald-300 font-bold flex items-center gap-1 flex-wrap">
+                        👍 موافق ({res.votesYes.length}):
+                        {res.votesYes.map((vid) => (
+                          <CountryFlag key={vid} countryId={vid} size="xs" />
+                        ))}
+                      </span>
+                      <span className="text-rose-300 font-bold flex items-center gap-1 flex-wrap">
+                        👎 مخالف ({res.votesNo.length}):
+                        {res.votesNo.map((vid) => (
+                          <CountryFlag key={vid} countryId={vid} size="xs" />
+                        ))}
+                      </span>
+                      {res.votesAbstain && res.votesAbstain.length > 0 && (
+                        <span className="text-slate-400 font-bold flex items-center gap-1 flex-wrap">
+                          ⚪ ممتنع ({res.votesAbstain.length}):
+                          {res.votesAbstain.map((vid) => (
+                            <CountryFlag key={vid} countryId={vid} size="xs" />
+                          ))}
+                        </span>
+                      )}
                     </div>
+
+                    {p5Protectors.length > 0 && (
+                      <div className="text-xs text-rose-300 bg-rose-950/30 border border-rose-500/30 px-2.5 py-1 rounded-lg">
+                        ⚠️ احتمال وتو توسط: {p5Protectors.map((p) => p.nameFa).join('، ')}
+                      </div>
+                    )}
 
                     {me && !me.isEliminated && (
-                      <div className="flex flex-wrap gap-1.5">
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
                         <button
                           type="button"
-                          onClick={() => onVoteResolution(res.id, 'YES')}
-                          className={`flex-1 py-1.5 rounded-lg text-[10px] font-extrabold border ${
-                            myVoteYes
+                          onClick={() => {
+                            sound.playClick();
+                            onVoteResolution(res.id, 'YES');
+                          }}
+                          className={`px-3 py-1.5 rounded-xl border font-bold text-xs sm:text-sm ${
+                            res.votesYes.includes(me.id)
                               ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                              : 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200 hover:bg-emerald-900'
+                              : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
                           }`}
                         >
-                          ✅ رای موافق
+                          👍 موافق
                         </button>
                         <button
                           type="button"
-                          onClick={() => onVoteResolution(res.id, 'ABSTAIN')}
-                          className={`px-3 py-1.5 rounded-lg text-[10px] font-bold border ${
-                            myVoteAbs
-                              ? 'bg-slate-600 text-white border-slate-400'
-                              : 'bg-slate-950 border-slate-700 text-slate-300'
+                          onClick={() => {
+                            sound.playClick();
+                            onVoteResolution(res.id, 'NO');
+                          }}
+                          className={`px-3 py-1.5 rounded-xl border font-bold text-xs sm:text-sm ${
+                            res.votesNo.includes(me.id)
+                              ? 'bg-rose-500 text-white border-rose-400'
+                              : 'bg-slate-800 text-slate-300 border-slate-700'
+                          }`}
+                        >
+                          👎 مخالف
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sound.playClick();
+                            onVoteResolution(res.id, 'ABSTAIN');
+                          }}
+                          className={`px-3 py-1.5 rounded-xl border font-bold text-xs sm:text-sm ${
+                            res.votesAbstain?.includes(me.id)
+                              ? 'bg-amber-400 text-slate-950 border-amber-300'
+                              : 'bg-slate-800 text-slate-300 border-slate-700'
                           }`}
                         >
                           ⚪ ممتنع
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => onVoteResolution(res.id, 'NO')}
-                          className={`flex-1 py-1.5 rounded-lg text-[10px] font-extrabold border ${
-                            myVoteNo
-                              ? 'bg-rose-500 text-white border-rose-400'
-                              : 'bg-rose-950/60 border-rose-500/40 text-rose-200 hover:bg-rose-900'
-                          }`}
-                        >
-                          ❌ رای مخالف
-                        </button>
-                        {me.isUNVetoMember && vetoable && (
+                        {canVeto && (
                           <button
                             type="button"
-                            onClick={() => onVoteResolution(res.id, 'VETO')}
-                            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-slate-950 text-[10px] font-black"
+                            onClick={() => {
+                              sound.playVetoStamp();
+                              onVoteResolution(res.id, 'VETO');
+                            }}
+                            className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs sm:text-sm"
                           >
-                            🛑 وتو!
+                            🛑 وتوی فوری (P5)
                           </button>
                         )}
                       </div>
@@ -494,39 +833,53 @@ export const DiplomacyChatPanel: React.FC<DiplomacyChatPanelProps> = ({
             )}
           </div>
 
-          {archiveResolutions.length > 0 && (
-            <div className="pt-1">
+          {/* Collapsible UN Resolution Archive (Passed / Failed / Vetoed with reasons) */}
+          {archivedResolutions.length > 0 && (
+            <div className="glass-card rounded-2xl p-3 space-y-2">
               <button
                 type="button"
-                onClick={() => setShowUnArchive((s) => !s)}
-                className="text-[11px] font-bold text-cyan-300 hover:text-cyan-200 underline"
+                onClick={() => {
+                  sound.playClick();
+                  setShowArchive((v) => !v);
+                }}
+                className="w-full flex items-center justify-between text-xs sm:text-sm font-black text-slate-200"
               >
-                {showUnArchive ? 'بستن آرشیو مصوبات پیشین ▲' : `مشاهده آرشیو مصوبات و وتوهای پیشین (${archiveResolutions.length}) ▼`}
+                <span>📚 آرشیو قطعنامه‌ها و سوابق وتو ({archivedResolutions.length})</span>
+                {showArchive ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
               </button>
-              {showUnArchive && (
-                <div className="mt-2 space-y-1.5 max-h-56 overflow-y-auto">
-                  {archiveResolutions.slice(0, 15).map((r) => (
+              {showArchive && (
+                <div className="space-y-2 pt-2 border-t border-slate-800">
+                  {archivedResolutions.slice(0, 12).map((res) => (
                     <div
-                      key={r.id}
-                      className="p-2.5 rounded-xl bg-slate-950/85 border border-slate-800 text-[10px] space-y-1"
+                      key={res.id}
+                      className="p-2.5 rounded-xl bg-[#060c18] border border-slate-800 text-xs space-y-1"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-white">{r.titleFa}</span>
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="font-bold text-white flex items-center gap-1.5">
+                          <CountryFlag countryId={res.target} size="xs" />
+                          {res.titleFa}
+                        </span>
                         <span
-                          className={`px-2 py-0.5 rounded font-extrabold shrink-0 ${
-                            r.status === 'PASSED'
-                              ? 'bg-emerald-950 text-emerald-300'
-                              : r.status === 'VETOED'
-                              ? 'bg-rose-950 text-rose-300'
-                              : 'bg-slate-800 text-slate-300'
+                          className={`px-2 py-0.5 rounded font-black text-[11px] ${
+                            res.status === 'PASSED'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : res.status === 'VETOED'
+                              ? 'bg-rose-500/20 text-rose-300'
+                              : 'bg-slate-700 text-slate-300'
                           }`}
                         >
-                          {r.status === 'PASSED' ? '✅ تصویب شد' : r.status === 'VETOED' ? '🛑 وتو شد' : '❌ رد شد'}
+                          {res.status === 'PASSED'
+                            ? '✓ تصویب و اجرا شد'
+                            : res.status === 'VETOED'
+                            ? `🛑 وتو توسط ${res.vetoedBy ? room.countries[res.vetoedBy]?.nameFa : 'P5'}`
+                            : 'رد شد (عدم حدنصاب)'}
                         </span>
                       </div>
-                      <div className="text-slate-400">
-                        ماه {r.round} · موافق {r.votesYes.length} / مخالف {r.votesNo.length}
-                        {r.vetoReasonFa ? ` · ${r.vetoReasonFa}` : ''}
+                      {res.vetoReasonFa && (
+                        <div className="text-rose-200/90 text-[11px]">دلیل: {res.vetoReasonFa}</div>
+                      )}
+                      <div className="text-[11px] text-slate-400">
+                        ماه {res.round} • موافق: {res.votesYes.length} • مخالف: {res.votesNo.length}
                       </div>
                     </div>
                   ))}
@@ -537,188 +890,178 @@ export const DiplomacyChatPanel: React.FC<DiplomacyChatPanelProps> = ({
         </div>
       )}
 
-      {/* SUBTAB 3: INCOMING REQUESTS, TRADES & COALITIONS */}
-      {subTab === 'PACTS' && (
-        <div className="flex-1 overflow-y-auto space-y-3 pr-0.5">
-          {pendingRequestsForMe.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="text-xs font-extrabold text-amber-200">📜 درخواست‌های رسمی منتظر پاسخ ({pendingRequestsForMe.length})</div>
-              {pendingRequestsForMe.map((r) => (
-                <div key={r.id} className="p-2.5 rounded-xl bg-amber-950/35 border border-amber-500/40 space-y-2 text-[11px]">
-                  <div className="font-bold text-white">{r.summaryFa}</div>
-                  {r.offeredCashB > 0 && <div className="text-[10px] text-emerald-300">مشوق مالی: +${r.offeredCashB}B</div>}
-                  <div className="flex gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => onRespondRequest(r.id, true)}
-                      className="flex-1 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
-                    >
-                      پذیرش ✓
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onRespondRequest(r.id, false)}
-                      className="flex-1 py-1 rounded-lg bg-rose-700 hover:bg-rose-600 text-white font-bold"
-                    >
-                      رد ✕
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
+      {/* =====================================================================
+          SUB-VIEW: DIPLOMATIC MESSENGER (LIVE MULTI-CHANNEL CHAT)
+      ===================================================================== */}
+      {subView === 'CHAT' && (
+        <div className="glass-panel rounded-2xl overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[380px] animate-card-pop">
+        <div className="border-b md:border-b-0 md:border-l border-slate-800 p-2.5 space-y-1.5 max-h-[160px] md:max-h-[420px] overflow-y-auto bg-[#060c18]">
+          <button
+            type="button"
+            onClick={() => {
+              sound.playClick();
+              onChangeChatTarget('GLOBAL');
+            }}
+            className={`w-full px-3 py-2 rounded-xl text-right text-xs font-bold flex items-center gap-2 ${
+              activeChatTarget === 'GLOBAL'
+                ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-200'
+                : 'text-slate-300 hover:bg-slate-800/60'
+            }`}
+          >
+            <Globe className="w-4 h-4 text-emerald-400 shrink-0" />
+            مجمع عمومی سازمان ملل
+          </button>
+
+          {myCoalition && (
+            <button
+              type="button"
+              onClick={() => {
+                sound.playClick();
+                onChangeChatTarget('COALITION');
+              }}
+              className={`w-full px-3 py-2 rounded-xl text-right text-xs font-bold flex items-center gap-2 ${
+                activeChatTarget === 'COALITION'
+                  ? 'bg-purple-500/20 border border-purple-500/40 text-purple-200'
+                  : 'text-slate-300 hover:bg-slate-800/60'
+              }`}
+            >
+              <Shield className="w-4 h-4 text-purple-400 shrink-0" />
+              اتاق ائتلاف ({myCoalition.members.length})
+            </button>
           )}
 
-          {pendingTradesForMe.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="text-xs font-extrabold text-cyan-200">💼 قراردادهای تجاری و معاهدات پیشنهادی ({pendingTradesForMe.length})</div>
-              {pendingTradesForMe.map((t) => (
-                <div key={t.id} className="p-2.5 rounded-xl bg-cyan-950/35 border border-cyan-500/40 space-y-2 text-[11px]">
-                  <div className="font-bold text-white">
-                    از {room.countries[t.from]?.nameFa}: {t.noteFa}
-                  </div>
-                  <div className="flex gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => onRespondTrade(t.id, true)}
-                      className="flex-1 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
-                    >
-                      امضا و پذیرش ✓
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onRespondTrade(t.id, false)}
-                      className="flex-1 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold"
-                    >
-                      رد ✕
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+          <div className="text-[10px] font-bold text-slate-500 px-2 pt-1.5">
+            🔒 خط مستقیم با کشورها:
+          </div>
 
-          <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-3 space-y-2.5">
-            <div className="text-xs font-extrabold text-emerald-200">🛡️ پیمان‌ها و ائتلاف‌های جهانی</div>
-
-            {me && !me.coalitionId && (
-              <div className="space-y-2 p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
-                <div className="text-[11px] font-bold text-white">تاسیس ائتلاف جدید ($20B)</div>
-                <input
-                  type="text"
-                  value={newCoalitionName}
-                  onChange={(e) => setNewCoalitionName(e.target.value)}
-                  placeholder="نام ائتلاف (مثلاً پیمان سپهر اوراسیا)..."
-                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
-                />
-                <div className="grid grid-cols-2 gap-1">
-                  {(Object.keys(DOCTRINE_LABELS) as CoalitionDoctrine[]).map((doc) => (
-                    <button
-                      key={doc}
-                      type="button"
-                      onClick={() => setNewCoalitionDoctrine(doc)}
-                      className={`p-1.5 rounded-lg border text-right ${
-                        newCoalitionDoctrine === doc
-                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
-                          : 'bg-slate-900 border-slate-800 text-slate-400'
-                      }`}
-                    >
-                      <div className="text-[10px] font-bold">{DOCTRINE_LABELS[doc].title}</div>
-                      <div className="text-[9px] opacity-80">{DOCTRINE_LABELS[doc].bonus}</div>
-                    </button>
-                  ))}
-                </div>
+          {Object.values(room.countries)
+            .filter((c) => c.id !== myCountryId && !c.isEliminated)
+            .map((c) => {
+              const relScore = me ? me.relations[c.id] ?? 0 : 0;
+              return (
                 <button
+                  key={c.id}
                   type="button"
-                  disabled={!newCoalitionName.trim() || me.treasuryB < 20}
                   onClick={() => {
-                    onCreateCoalition(newCoalitionName.trim(), newCoalitionDoctrine);
-                    setNewCoalitionName('');
+                    sound.playClick();
+                    onChangeChatTarget(c.id);
                   }}
-                  className="w-full py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-xs font-extrabold text-white"
+                  className={`w-full px-2.5 py-2 rounded-xl text-right text-xs flex items-center justify-between gap-1 ${
+                    activeChatTarget === c.id
+                      ? 'bg-cyan-500/20 border border-cyan-500/40 text-white font-bold'
+                      : 'text-slate-300 hover:bg-slate-800/60'
+                  }`}
                 >
-                  تاسیس ائتلاف
-                </button>
-              </div>
-            )}
-
-            {me?.coalitionId && room.coalitions[me.coalitionId] && (
-              <div className="p-2.5 rounded-xl bg-emerald-950/35 border border-emerald-500/40 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="text-xs font-extrabold text-emerald-200">
-                      {room.coalitions[me.coalitionId].nameFa}
-                    </div>
-                    <div className="text-[10px] text-emerald-100/80">
-                      {DOCTRINE_LABELS[room.coalitions[me.coalitionId].doctrine || 'DEFENSE_NATO'].title} —{' '}
-                      {DOCTRINE_LABELS[room.coalitions[me.coalitionId].doctrine || 'DEFENSE_NATO'].bonus}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onLeaveCoalition}
-                    className="px-2 py-1 rounded-lg bg-rose-950 hover:bg-rose-900 border border-rose-500/40 text-[10px] text-rose-200"
+                  <span className="truncate flex items-center gap-1.5">
+                    <CountryFlag countryId={c.id} size="sm" /> {c.nameFa}
+                  </span>
+                  <span
+                    className={`font-mono text-[10px] shrink-0 ${
+                      relScore >= 25
+                        ? 'text-emerald-400'
+                        : relScore <= -25
+                        ? 'text-rose-400'
+                        : 'text-slate-400'
+                    }`}
                   >
-                    خروج
-                  </button>
-                </div>
-                {onInviteCoalition && (
-                  <div className="flex gap-1.5">
-                    <select
-                      value={inviteTarget}
-                      onChange={(e) => setInviteTarget(e.target.value as CountryId)}
-                      className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px]"
-                    >
-                      {Object.values(room.countries)
-                        .filter((c) => !c.isEliminated && c.coalitionId !== me.coalitionId)
-                        .map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.nameFa} (رابطه: {c.relations[me.id] ?? 0})
-                          </option>
-                        ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => onInviteCoalition(inviteTarget)}
-                      className="px-3 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-[11px] font-bold text-slate-950"
-                    >
-                      دعوت رسمی
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+                    {relScore > 0 ? `+${relScore}` : relScore}
+                  </span>
+                </button>
+              );
+            })}
+        </div>
 
-            <div className="space-y-1.5">
-              {Object.values(room.coalitions).map((coal) => {
-                const isMember = me && coal.members.includes(me.id);
-                const docInfo = DOCTRINE_LABELS[coal.doctrine || 'DEFENSE_NATO'];
+        <div className="md:col-span-2 flex flex-col justify-between h-[350px] md:h-[420px]">
+          <div className="px-4 py-2.5 border-b border-slate-800 bg-[#07101f] flex items-center justify-between text-xs">
+            {activeChatTarget === 'GLOBAL' ? (
+              <span className="font-bold text-emerald-300 flex items-center gap-1.5">
+                <Globe className="w-4 h-4" /> تالار رسمی سازمان ملل (عمومی)
+              </span>
+            ) : activeChatTarget === 'COALITION' ? (
+              <span className="font-bold text-purple-300 flex items-center gap-1.5">
+                <Shield className="w-4 h-4" /> اتاق اعضای «{myCoalition?.nameFa}»
+              </span>
+            ) : (
+              <span className="font-bold text-cyan-300 flex items-center gap-1.5">
+                <Lock className="w-4 h-4" /> خط مستقیم با{' '}
+                <CountryFlag countryId={activeChatTarget} size="sm" /> {room.countries[activeChatTarget]?.nameFa}
+              </span>
+            )}
+          </div>
+
+          <div className="flex-1 p-3 overflow-y-auto space-y-2">
+            {filteredMessages.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400 text-center px-4 leading-relaxed">
+                💡 با ارسال پیام دوستانه رابطه را تقویت کنید، یا از روی نقشه «درخواست راهبردی» رسمی ارسال نمایید.
+              </div>
+            ) : (
+              filteredMessages.map((m) => {
+                const mine =
+                  (isGM && m.fromCountry === 'GM') ||
+                  (!isGM && m.fromCountry === myCountryId);
                 return (
                   <div
-                    key={coal.id}
-                    className="p-2.5 rounded-xl bg-slate-950/75 border border-slate-800 flex items-center justify-between gap-2"
+                    key={m.id}
+                    className={`flex flex-col ${mine ? 'items-start' : 'items-end'}`}
                   >
-                    <div>
-                      <div className="text-xs font-extrabold text-white">{coal.nameFa}</div>
-                      <div className="text-[10px] text-cyan-300">{docInfo.title}</div>
-                      <div className="text-[10px] text-slate-400 mt-0.5">
-                        اعضا ({coal.members.length}): {coal.members.map((id) => room.countries[id]?.nameFa).join('، ')}
+                    <div
+                      className={`max-w-[86%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed ${
+                        m.channel === 'GM_WHISPER'
+                          ? 'bg-amber-500/20 border border-amber-400/50 text-amber-100'
+                          : mine
+                          ? 'bg-emerald-500/20 border border-emerald-500/35 text-slate-100'
+                          : 'bg-[#101c34] border border-slate-700 text-slate-200'
+                      }`}
+                    >
+                      <div className="text-[10px] font-bold text-cyan-300 mb-0.5 flex items-center gap-1.5">
+                        {m.fromCountry !== 'GM' && <CountryFlag countryId={m.fromCountry} size="sm" />}
+                        <span>{m.fromName}</span>
                       </div>
+                      <p>{m.text}</p>
                     </div>
-                    {me && !isMember && !me.coalitionId && (
-                      <button
-                        type="button"
-                        onClick={() => onJoinCoalition(coal.id)}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[10px] font-bold text-white shrink-0"
-                      >
-                        پیوستن
-                      </button>
-                    )}
                   </div>
                 );
-              })}
-            </div>
+              })
+            )}
           </div>
+
+          <div className="px-2.5 py-1.5 border-t border-slate-800/80 bg-[#060c18] flex gap-1.5 overflow-x-auto text-[10px]">
+            {QUICK_CABLES.map((cbl, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => dispatchMessage(cbl)}
+                className="px-2.5 py-1 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 whitespace-nowrap shrink-0"
+              >
+                {cbl.slice(0, 28)}...
+              </button>
+            ))}
+          </div>
+
+          <form onSubmit={submitMsg} className="p-2.5 border-t border-slate-800 flex gap-2">
+            <input
+              type="text"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder={
+                activeChatTarget === 'GLOBAL'
+                  ? 'صدور بیانیه رسمی در مجمع عمومی...'
+                  : activeChatTarget === 'COALITION'
+                  ? 'پیام محرمانه به اعضای ائتلاف...'
+                  : 'ارسال پیام دیپلماتیک...'
+              }
+              className="flex-1 px-3 py-2.5 rounded-xl bg-[#050a14] border border-slate-700 focus:border-emerald-400 focus:outline-none text-xs sm:text-sm text-white"
+            />
+            <button
+              type="submit"
+              className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-1"
+            >
+              <Send className="w-4 h-4" />
+              ارسال
+            </button>
+          </form>
         </div>
+      </div>
       )}
     </div>
   );

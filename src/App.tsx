@@ -729,6 +729,7 @@ export const App: React.FC = () => {
     offeredCashB?: number;
     thirdCountry?: CountryId;
     chokepointId?: ChokepointId;
+    oilDirection?: 'CUT' | 'BOOST';
   }) => {
     socketRef.current?.emit(
       'game:propose_request',
@@ -1219,7 +1220,7 @@ export const App: React.FC = () => {
                   className="w-full px-3 py-2 rounded-xl hover:bg-slate-800/80 text-emerald-300 font-bold flex items-center gap-2 text-right"
                 >
                   <HelpCircle className="w-4 h-4" />
-                  <span>راهنمای سریع نسخه ۷.۰</span>
+                  <span>راهنمای سریع نسخه ۷.۱</span>
                 </button>
 
                 <div className="border-t border-slate-800 my-1" />
@@ -1253,7 +1254,7 @@ export const App: React.FC = () => {
 
         {/* 7 Vital Resources Ribbon */}
         {myCountry && econ && !myCountry.isEliminated && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5 text-[11px]">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5 text-xs">
             <div className="px-2.5 py-1.5 rounded-xl bg-[#0a1426] border border-slate-800 flex items-center justify-between">
               <span className="text-slate-300 flex items-center gap-1">
                 <CountryFlag countryId={myCountry.id} size="sm" /> خزانه

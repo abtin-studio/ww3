@@ -50,20 +50,22 @@ export const EMPIRE_COLORS: Record<CountryId, string> = {
 interface CountryFlagProps {
   countryId: CountryId;
   size?: 'xs' | 'sm' | 'md' | 'lg';
+  svgPos?: { x: number; y: number; width: number; height: number };
 }
 
-export const CountryFlag: React.FC<CountryFlagProps> = ({ countryId, size = 'md' }) => {
+export const CountryFlag: React.FC<CountryFlagProps> = ({ countryId, size = 'md', svgPos }) => {
   const dims =
     size === 'xs'
-      ? 'w-3.5 h-2.5 rounded-[2px]'
+      ? 'w-4 h-3 rounded-[2px]'
       : size === 'sm'
-      ? 'w-5 h-3.5 rounded-[3px]'
+      ? 'w-6 h-4 rounded-[3px]'
       : size === 'lg'
-      ? 'w-10 h-7 rounded-md'
-      : 'w-6 h-4 rounded-[4px]';
-  const baseCls = `${dims} shrink-0 inline-block border border-white/20 shadow-sm overflow-hidden`;
+      ? 'w-11 h-7 rounded-md'
+      : 'w-7 h-5 rounded-[4px]';
+  const baseCls = `${dims} shrink-0 inline-block border border-white/25 shadow-sm overflow-hidden`;
 
-  switch (countryId) {
+  const flagSvg = ((): React.ReactElement => {
+    switch (countryId) {
     case 'IR':
       return (
         <svg viewBox="0 0 36 24" className={baseCls}>
@@ -330,5 +332,17 @@ export const CountryFlag: React.FC<CountryFlagProps> = ({ countryId, size = 'md'
           <circle cx="28.8" cy="13.2" r="0.7" fill="#ffffff" />
         </svg>
       );
+    }
+  })();
+
+  if (svgPos) {
+    return React.cloneElement(flagSvg as React.ReactElement<React.SVGProps<SVGSVGElement>>, {
+      x: svgPos.x,
+      y: svgPos.y,
+      width: svgPos.width,
+      height: svgPos.height,
+      className: undefined,
+    });
   }
+  return flagSvg;
 };

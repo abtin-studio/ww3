@@ -1,369 +1,465 @@
-import React, { useState } from 'react';
+import React from 'react';
+import { X, Flag, Swords, Eye, Handshake, Shield, Building2, Flame } from 'lucide-react';
 import { evaluateMinorOpDetails } from '../../shared/advisor';
-import {
-  CountryId,
-  CountryState,
-  GameRoomState,
-  MinorGovernanceAction,
-  MinorNationOpType,
-  MinorNationState,
-} from '../../shared/types';
+import { CountryId, GameRoomState, MinorGovernanceAction, MinorNationOpType } from '../../shared/types';
+import { sound } from '../utils/sound';
 import { CountryFlag } from './CountryFlag';
 
 interface MinorNationDrawerProps {
-  minor?: MinorNationState;
-  minorId?: string;
-  me?: CountryState;
-  myCountryId?: CountryId | null;
   room: GameRoomState;
+  myCountryId: CountryId | null;
+  minorId: string;
   onClose: () => void;
-  onMinorPact?: (minorId: string) => void;
-  onInstantMinorPact?: (minorId: string) => void;
-  onQueueMinorOp?: (minorId: string, opType: MinorNationOpType) => void;
-  onQueueMinorOrder?: (minorId: string, opType: MinorNationOpType) => void;
+  onQueueMinorOrder: (minorId: string, minorOpType: MinorNationOpType) => void;
+  onInstantMinorPact: (minorId: string) => void;
   onMinorGovernance?: (minorId: string, action: MinorGovernanceAction) => void;
 }
 
 export const MinorNationDrawer: React.FC<MinorNationDrawerProps> = ({
-  minor: minorProp,
-  minorId,
-  me: meProp,
-  myCountryId,
   room,
+  myCountryId,
+  minorId,
   onClose,
-  onMinorPact,
-  onInstantMinorPact,
-  onQueueMinorOp,
   onQueueMinorOrder,
+  onInstantMinorPact,
   onMinorGovernance,
 }) => {
-  const minor = minorProp || (minorId ? room.minorNations[minorId] : undefined);
-  const me = meProp || (myCountryId ? room.countries[myCountryId] : undefined);
-  const handlePact = onMinorPact || onInstantMinorPact || (() => {});
-  const handleQueueOp = onQueueMinorOp || onQueueMinorOrder || (() => {});
-  const handleGov = onMinorGovernance || (() => {});
-  const [showAllyAnnexConfirm, setShowAllyAnnexConfirm] = useState(false);
+  const minor = room.minorNations[minorId];
+  const me = myCountryId ? room.countries[myCountryId] : null;
+  if (!minor) return null;
 
-  if (!minor || !me) return null;
+  const conqueror = minor.conqueredBy ? room.countries[minor.conqueredBy] : null;
+  const occupier =
+    !conqueror && minor.occupierId && minor.occupationPct > 0
+      ? room.countries[minor.occupierId]
+      : null;
+  const protector = minor.alignedWith ? room.countries[minor.alignedWith] : null;
 
-  const isMyAnnexed = minor.conqueredBy === me.id;
-  const isMyAlly = !minor.conqueredBy && minor.alignedWith === me.id;
-  const foreignOwner = minor.conqueredBy && minor.conqueredBy !== me.id ? room.countries[minor.conqueredBy] : null;
-  const foreignAlly = !minor.conqueredBy && minor.alignedWith && minor.alignedWith !== me.id ? room.countries[minor.alignedWith] : null;
-  const currentOccupier = minor.occupierId ? room.countries[minor.occupierId] : null;
+  const isMyAnnexed = Boolean(me && minor.conqueredBy === me.id);
+  const isMyAlly = Boolean(me && !minor.conqueredBy && minor.alignedWith === me.id);
+  const isRivalAnnexed = Boolean(me && minor.conqueredBy && minor.conqueredBy !== me.id);
 
-  const isOccupierAlliedWithMe = Boolean(
-    currentOccupier &&
-      (currentOccupier.id === me.id ||
-        me.allies.includes(currentOccupier.id) ||
-        (me.coalitionId && currentOccupier.coalitionId === me.coalitionId))
-  );
-
-  const coupEval = evaluateMinorOpDetails(me, minor, 'COVERT_COUP', room.countries, room.minorNations);
-  const conqEval = evaluateMinorOpDetails(me, minor, 'CONQUER_ANNEX', room.countries, room.minorNations);
+  const annexEval = me
+    ? evaluateMinorOpDetails(me, minor, 'CONQUER_ANNEX', room.countries, room.minorNations)
+    : { winPct: 0, canExecute: false, errorFa: null, expectedProgressPct: 50 };
+  const coupEval = me
+    ? evaluateMinorOpDetails(me, minor, 'COVERT_COUP', room.countries, room.minorNations)
+    : { winPct: 0, canExecute: false, errorFa: null, expectedProgressPct: 0 };
 
   const pactCostB = Math.max(18, Math.round(minor.gdpB * 0.095));
-  const pendingOrders = me.orders.filter((o) => o.kind === 'MINOR_NATION_OPERATION' && o.targetMinorId === minor.id);
-  const devLv = minor.developmentLevel || 0;
+  const monthlyGdpGainB = Math.round(minor.gdpB * 0.048);
 
   return (
     <div
-      className="glass-panel rounded-2xl p-4 sm:p-5 text-slate-100 space-y-4 animate-panel-in max-h-[82vh] overflow-y-auto"
-      dir="rtl"
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
-      {/* Header */}
-      <div className="flex items-start justify-between gap-3 border-b border-slate-800/80 pb-3">
-        <div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-lg font-black text-white">{minor.nameFa}</span>
-            <span className="px-2 py-0.5 rounded-md bg-slate-800 text-[10px] font-mono text-slate-300">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full sm:max-w-2xl max-h-[90vh] flex flex-col glass-panel rounded-t-3xl sm:rounded-3xl overflow-hidden animate-panel-in shadow-2xl"
+      >
+        {/* Header */}
+        <div className="p-4 sm:p-5 bg-[#060c18] border-b border-slate-800 flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-indigo-500/15 border border-indigo-500/35 flex items-center justify-center text-indigo-300 font-mono font-black text-sm">
               {minor.code}
-            </span>
-            <span className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-[10px] text-cyan-300">
-              {minor.regionFa}
-            </span>
-          </div>
-          <p className="text-[11px] text-slate-400 mt-1">
-            قدرت پادگان بومی: <strong className="text-amber-300">{minor.garrisonPower}</strong> · ثبات:{' '}
-            <strong className="text-emerald-300">{minor.stability}٪</strong> · توسعه:{' '}
-            <strong className="text-cyan-300">{devLv}/۲</strong>
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300"
-        >
-          بستن ✕
-        </button>
-      </div>
-
-      {/* Resource & GDP Contribution Cards */}
-      <div className="grid grid-cols-5 gap-1.5 text-center">
-        <div className="glass-card rounded-xl p-2">
-          <div className="text-[10px] text-slate-400">GDP</div>
-          <div className="text-xs font-extrabold text-emerald-300 tabular-nums">${minor.gdpB}B</div>
-        </div>
-        <div className="glass-card rounded-xl p-2">
-          <div className="text-[10px] text-slate-400">نفت</div>
-          <div className="text-xs font-extrabold text-amber-300 tabular-nums">+{minor.oilBonus}</div>
-        </div>
-        <div className="glass-card rounded-xl p-2">
-          <div className="text-[10px] text-slate-400">گاز</div>
-          <div className="text-xs font-extrabold text-sky-300 tabular-nums">+{minor.gasBonus}</div>
-        </div>
-        <div className="glass-card rounded-xl p-2">
-          <div className="text-[10px] text-slate-400">غذا</div>
-          <div className="text-xs font-extrabold text-lime-300 tabular-nums">+{minor.foodBonus}</div>
-        </div>
-        <div className="glass-card rounded-xl p-2">
-          <div className="text-[10px] text-slate-400">آب</div>
-          <div className="text-xs font-extrabold text-cyan-300 tabular-nums">+{minor.waterBonus}</div>
-        </div>
-      </div>
-
-      {/* Sovereignty Branching Banner */}
-      {isMyAnnexed && (
-        <div className="rounded-xl bg-emerald-950/55 border border-emerald-500/45 p-3 space-y-1">
-          <div className="flex items-center gap-2 text-xs font-extrabold text-emerald-300">
-            <CountryFlag countryId={me.id} size="xs" />
-            <span>🏴 استان ضمیمه‌شده قلمرو شما (حاکمیت ۱۰۰٪)</span>
-          </div>
-          <p className="text-[11px] text-emerald-100/80 leading-relaxed">
-            کلیه درآمد اقتصادی، نفت، گاز، آب و غذای این سرزمین به‌صورت ماهانه مستقیماً به خزانه شما واریز می‌شود.
-          </p>
-        </div>
-      )}
-
-      {isMyAlly && (
-        <div className="rounded-xl bg-cyan-950/55 border border-cyan-500/45 p-3 space-y-1">
-          <div className="flex items-center gap-2 text-xs font-extrabold text-cyan-200">
-            <CountryFlag countryId={me.id} size="xs" />
-            <span>🤝 متحد راهبردی و پایگاه برون‌مرزی شما</span>
-          </div>
-          <p className="text-[11px] text-cyan-100/80 leading-relaxed">
-            دولت این کشور با شما هم‌پیمان است و نیمی از ظرفیت منابع و درآمد منطقه‌ای آن در اختیار شما قرار دارد.
-          </p>
-        </div>
-      )}
-
-      {foreignOwner && (
-        <div className="rounded-xl bg-rose-950/55 border border-rose-500/45 p-3 space-y-1.5">
-          <div className="flex items-center gap-2 text-xs font-extrabold text-rose-200">
-            <CountryFlag countryId={foreignOwner.id} size="xs" />
-            <span>⚠️ در اشغال کامل نظامی {foreignOwner.nameFa}</span>
-          </div>
-          <p className="text-[11px] text-rose-100/80 leading-relaxed">
-            هرگونه اقدام نظامی یا حمایت از مقاومت ضداشغال، خشم مستقیم {foreignOwner.nameFa} را برمی‌انگیزد و روابط دوجانبه را کاهش می‌دهد.
-          </p>
-        </div>
-      )}
-
-      {!foreignOwner && foreignAlly && (
-        <div className="rounded-xl bg-amber-950/45 border border-amber-500/40 p-3 space-y-1">
-          <div className="flex items-center gap-2 text-xs font-extrabold text-amber-200">
-            <CountryFlag countryId={foreignAlly.id} size="xs" />
-            <span>🏛️ تحت الحمایه و متحد {foreignAlly.nameFa}</span>
-          </div>
-          <p className="text-[11px] text-amber-100/80">
-            در صورت لشکرکشی، نیروهای {foreignAlly.nameFa} از این کشور پشتیبانی دفاعی خواهند کرد.
-          </p>
-        </div>
-      )}
-
-      {!minor.conqueredBy && minor.occupationPct > 0 && currentOccupier && (
-        <div className="rounded-xl bg-amber-950/50 border border-amber-400/50 p-3 space-y-1.5">
-          <div className="flex items-center justify-between text-xs font-bold text-amber-200">
-            <span>⚔️ درگیری جاری: پیشروی {currentOccupier.nameFa}</span>
-            <span className="tabular-nums">{minor.occupationPct}٪</span>
-          </div>
-          <div className="w-full h-1.5 rounded-full bg-slate-900 overflow-hidden">
-            <div className="h-full bg-amber-400" style={{ width: `${minor.occupationPct}%` }} />
-          </div>
-          <p className="text-[10px] text-amber-100/80">
-            {currentOccupier.id === me.id
-              ? 'ستون‌های شما در حال پیشروی هستند؛ با عملیات جدید کنترل را به ۱۰۰٪ برسانید.'
-              : isOccupierAlliedWithMe
-              ? 'نیروهای متحد/ائتلاف شما در میدان حاضرند؛ لشکرکشی شما به‌صورت عملیات مشترک با پیشرفت ترکیبی اجرا می‌شود.'
-              : `لشکرکشی همزمان علیه مواضع رقیب (${currentOccupier.nameFa}) ابتدا به نبرد مستقیم ستون‌های دو قدرت می‌انجامد.`}
-          </p>
-        </div>
-      )}
-
-      {/* Pending Queue Feedback */}
-      {pendingOrders.length > 0 && (
-        <div className="rounded-xl bg-slate-900/90 border border-cyan-500/40 p-2.5 text-[11px] text-cyan-200">
-          ⏳ {pendingOrders.length} عملیات در صف اجرای پایان ماه برای این سرزمین ثبت شده است.
-        </div>
-      )}
-
-      {/* STATE A & STATE B: Post-Capture / Allied Governance */}
-      {(isMyAnnexed || isMyAlly) && (
-        <div className="space-y-2.5">
-          <h4 className="text-xs font-extrabold text-slate-200">🏛️ مدیریت و توسعه سرزمین تحت کنترل</h4>
-          <div className="grid grid-cols-1 gap-2">
-            <button
-              type="button"
-              disabled={devLv >= 2 || me.treasuryB < 24}
-              onClick={() => handleGov(minor.id, 'DEVELOP_TERRITORY')}
-              className="flex items-center justify-between gap-2 p-3 rounded-xl bg-emerald-950/50 hover:bg-emerald-900/60 border border-emerald-500/40 disabled:opacity-45 text-right"
-            >
-              <div>
-                <div className="text-xs font-extrabold text-emerald-200">
-                  🏗️ سرمایه‌گذاری و توسعه عمرانی ({devLv}/۲)
-                </div>
-                <div className="text-[10px] text-slate-300 mt-0.5">
-                  افزایش دائمی +۲۵٪ تولید GDP، نفت و محصولات غذایی این سرزمین
-                </div>
-              </div>
-              <span className="px-2 py-1 rounded-lg bg-slate-950/80 text-[11px] font-mono text-emerald-300 shrink-0">
-                $24B
-              </span>
-            </button>
-
-            <button
-              type="button"
-              disabled={me.treasuryB < 18}
-              onClick={() => handleGov(minor.id, 'FORTIFY_GARRISON')}
-              className="flex items-center justify-between gap-2 p-3 rounded-xl bg-sky-950/45 hover:bg-sky-900/55 border border-sky-500/35 disabled:opacity-45 text-right"
-            >
-              <div>
-                <div className="text-xs font-extrabold text-sky-200">
-                  🛡️ تقویت پادگان و استحکامات مرزی
-                </div>
-                <div className="text-[10px] text-slate-300 mt-0.5">
-                  +۴۵ قدرت دفاعی پادگان و +۱۲٪ ثبات امنیت داخلی در برابر تهاجم و شورش
-                </div>
-              </div>
-              <span className="px-2 py-1 rounded-lg bg-slate-950/80 text-[11px] font-mono text-sky-300 shrink-0">
-                $18B
-              </span>
-            </button>
-
-            {isMyAnnexed && (
-              <button
-                type="button"
-                onClick={() => handleGov(minor.id, 'GRANT_AUTONOMY')}
-                className="flex items-center justify-between gap-2 p-3 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-700 text-right"
-              >
-                <div>
-                  <div className="text-xs font-extrabold text-amber-200">
-                    🕊️ اعطای خودمختاری هم‌پیمان
-                  </div>
-                  <div className="text-[10px] text-slate-300 mt-0.5">
-                    تبدیل استان اشغالی به متحد خودمختار (+۴٪ رضایت عمومی و +۱۸٪ ثبات، بدون جریمه بیش‌گسترش)
-                  </div>
-                </div>
-                <span className="px-2 py-1 rounded-lg bg-emerald-950 text-[11px] font-bold text-emerald-300 shrink-0">
-                  رایگان
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-lg sm:text-xl font-black text-white">{minor.nameFa}</h2>
+                <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[11px] font-bold">
+                  {minor.regionFa}
                 </span>
-              </button>
-            )}
-
-            {isMyAlly && (
-              <div className="pt-1 border-t border-slate-800/80">
-                {!showAllyAnnexConfirm ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowAllyAnnexConfirm(true)}
-                    className="text-[11px] text-slate-400 hover:text-amber-300 underline"
-                  >
-                    گزینه فوق‌العاده: الحاق مستقیم خاک متحد...
-                  </button>
+              </div>
+              <div className="text-xs text-slate-400 mt-1 flex items-center gap-2 flex-wrap">
+                {conqueror ? (
+                  <span className="text-rose-300 font-bold flex items-center gap-1">
+                    🏴 ضمیمه‌شده کامل به: <CountryFlag countryId={conqueror.id} size="sm" /> {conqueror.nameFa}
+                  </span>
+                ) : occupier ? (
+                  <span className="text-amber-300 font-bold flex items-center gap-1">
+                    ⚔️ در جریان نبرد ({minor.occupationPct}٪ در اشغال <CountryFlag countryId={occupier.id} size="sm" /> {occupier.nameFa})
+                  </span>
+                ) : protector ? (
+                  <span className="text-cyan-300 font-bold flex items-center gap-1">
+                    🤝 هم‌پیمان راهبردی: <CountryFlag countryId={protector.id} size="sm" /> {protector.nameFa}
+                  </span>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={!conqEval.canExecute || me.treasuryB < 28 || me.oilReserve < 12}
-                    onClick={() => handleQueueOp(minor.id, 'CONQUER_ANNEX')}
-                    className="w-full flex items-center justify-between gap-2 p-3 rounded-xl bg-rose-950/45 hover:bg-rose-900/55 border border-rose-500/40 disabled:opacity-45 text-right"
-                  >
-                    <div>
-                      <div className="text-xs font-extrabold text-rose-200">
-                        ⚔️ لغو پیمان و الحاق کامل نظامی
-                      </div>
-                      <div className="text-[10px] text-slate-300">
-                        شانس موفقیت: {conqEval.winPct}٪ | پیشروی: +{conqEval.expectedProgressPct}٪
-                      </div>
-                    </div>
-                    <span className="text-[11px] font-mono text-rose-200">$28B + 12🛢️</span>
-                  </button>
+                  <span className="text-emerald-300 font-semibold">کشور مستقل</span>
                 )}
               </div>
-            )}
+            </div>
           </div>
-        </div>
-      )}
 
-      {/* STATE C & STATE D: Foreign-Occupied or Independent Actions */}
-      {!isMyAnnexed && !isMyAlly && (
-        <div className="space-y-2.5">
-          {!foreignOwner && (
-            <button
-              type="button"
-              disabled={me.treasuryB < pactCostB}
-              onClick={() => handlePact(minor.id)}
-              className="w-full flex items-center justify-between gap-2 p-3 rounded-xl bg-cyan-950/45 hover:bg-cyan-900/55 border border-cyan-500/40 disabled:opacity-45 text-right"
-            >
-              <div>
-                <div className="text-xs font-extrabold text-cyan-200">
-                  🤝 پیمان اتحاد راهبردی و پایگاه اقتصادی
-                </div>
-                <div className="text-[10px] text-slate-300 mt-0.5">
-                  بدون تنش نظامی: جذب ۵۰٪ تولید منابع و درآمد ماهانه این کشور در کنار پایگاه مرزی
-                </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
+          {/* Occupation Progress Bar */}
+          {(minor.occupationPct > 0 || minor.conqueredBy) && (
+            <div className="p-3 rounded-2xl bg-[#060c18] border border-slate-800 space-y-1.5 text-xs sm:text-sm">
+              <div className="flex justify-between font-bold">
+                <span className="text-slate-300">پیشرفت تصرف نظامی خاک:</span>
+                <span className="font-mono text-amber-300">{minor.conqueredBy ? 100 : minor.occupationPct}٪ / ۱۰۰٪</span>
               </div>
-              <span className="px-2 py-1 rounded-lg bg-slate-950/80 text-[11px] font-mono text-cyan-300 shrink-0">
-                ${pactCostB}B
-              </span>
-            </button>
+              <div className="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-l from-rose-500 to-amber-400 transition-all"
+                  style={{ width: `${minor.conqueredBy ? 100 : minor.occupationPct}%` }}
+                />
+              </div>
+            </div>
           )}
 
-          {/* Covert Coup / Anti-Occupation Insurgency */}
-          <button
-            type="button"
-            disabled={!coupEval.canExecute || me.treasuryB < 18}
-            onClick={() => handleQueueOp(minor.id, 'COVERT_COUP')}
-            className="w-full flex items-center justify-between gap-2 p-3 rounded-xl bg-purple-950/45 hover:bg-purple-900/55 border border-purple-500/40 disabled:opacity-45 text-right"
-          >
-            <div>
-              <div className="text-xs font-extrabold text-purple-200">
-                {foreignOwner ? '🔥 حمایت از مقاومت مسلحانه ضداشغال' : '🕵️ کودتای اطلاعاتی و هم‌سوسازی'}
-              </div>
-              <div className="text-[10px] text-slate-300 mt-0.5">
-                {foreignOwner
-                  ? `شکستن اشغال ۱۰۰٪ ${foreignOwner.nameFa} (-۳۸٪ کنترل) · شانس: ${coupEval.winPct}٪`
-                  : `تغییر رژیم به دولت متحد شما در پایان ماه · شانس موفقیت: ${coupEval.winPct}٪`}
-              </div>
-              {coupEval.errorFa && <div className="text-[10px] text-rose-300 mt-0.5">{coupEval.errorFa}</div>}
+          {/* Real Economic & Strategic Value */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center text-xs sm:text-sm">
+            <div className="p-2.5 rounded-xl bg-[#060c18] border border-slate-800">
+              <div className="text-slate-400 text-xs">اقتصاد (GDP)</div>
+              <div className="font-mono font-black text-emerald-300 mt-0.5 text-sm sm:text-base">${minor.gdpB}B</div>
             </div>
-            <span className="px-2 py-1 rounded-lg bg-slate-950/80 text-[11px] font-mono text-purple-300 shrink-0">
-              $18B
-            </span>
-          </button>
+            <div className="p-2.5 rounded-xl bg-[#060c18] border border-slate-800">
+              <div className="text-slate-400 text-xs">نفت ماهانه</div>
+              <div className="font-mono font-black text-amber-300 mt-0.5 text-sm sm:text-base">+{minor.oilBonus}</div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-[#060c18] border border-slate-800">
+              <div className="text-slate-400 text-xs">غذا و آب</div>
+              <div className="font-mono font-black text-cyan-300 mt-0.5 text-sm sm:text-base">
+                +{minor.foodBonus + (minor.waterBonus || 4)}
+              </div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-[#060c18] border border-slate-800">
+              <div className="text-slate-400 text-xs">ارتش مدافع</div>
+              <div className="font-mono font-black text-rose-300 mt-0.5 text-sm sm:text-base flex items-center justify-center gap-1">
+                <Shield className="w-4 h-4" /> {minor.garrisonPower}
+              </div>
+            </div>
+          </div>
 
-          {/* Conquest / Liberation */}
-          <button
-            type="button"
-            disabled={!conqEval.canExecute || me.treasuryB < 28 || me.oilReserve < 12}
-            onClick={() => handleQueueOp(minor.id, 'CONQUER_ANNEX')}
-            className="w-full flex items-center justify-between gap-2 p-3 rounded-xl bg-rose-950/45 hover:bg-rose-900/55 border border-rose-500/40 disabled:opacity-45 text-right"
-          >
-            <div>
-              <div className="text-xs font-extrabold text-rose-200">
-                {foreignOwner ? `⚔️ تهاجم و بازپس‌گیری از ${foreignOwner.nameFa}` : '⚔️ لشکرکشی و الحاق مرحله‌ای'}
-              </div>
-              <div className="text-[10px] text-slate-300 mt-0.5">
-                شانس پیروزی: <strong className="text-amber-300">{conqEval.winPct}٪</strong> · پیشروی تخمینی:{' '}
-                <strong className="text-emerald-300">+{conqEval.expectedProgressPct}٪</strong>
-              </div>
-              {conqEval.errorFa && <div className="text-[10px] text-rose-300 mt-0.5">{conqEval.errorFa}</div>}
+          {me && !me.isEliminated && (
+            <div className="space-y-3">
+              {/* CASE A: Conquered by Me — Territorial Governance Only (NO Coup / Conquest / Foreign Pact) */}
+              {isMyAnnexed && (
+                <div className="space-y-2.5">
+                  <div className="p-3 rounded-xl bg-emerald-950/35 border border-emerald-500/40 text-xs sm:text-sm text-emerald-200 font-bold flex items-center gap-2">
+                    <Flag className="w-4 h-4 text-emerald-400 shrink-0" />
+                    این سرزمین رسماً ضمیمه قلمرو شماست. گزینه‌های کودتا و حمله غیرفعال شده و پنل حکمرانی فعال است:
+                  </div>
+
+                  {onMinorGovernance && (
+                    <div className="grid grid-cols-1 gap-2.5">
+                      <div className="p-3.5 rounded-2xl bg-emerald-950/25 border border-emerald-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="font-black text-sm sm:text-base text-white flex items-center gap-1.5">
+                            <Building2 className="w-4 h-4 text-emerald-400" />
+                            توسعه اقتصادی و عمرانی استان
+                          </div>
+                          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                            سرمایه‌گذاری زیرساختی در «{minor.nameFa}»: افزایش درآمد ماهانه قلمرو و +۳ رضایت عمومی.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={me.treasuryB < 12}
+                          onClick={() => {
+                            sound.playLevelUp();
+                            onMinorGovernance(minor.id, 'DEVELOP_TERRITORY');
+                          }}
+                          className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm shrink-0 disabled:opacity-40"
+                        >
+                          توسعه ($12B)
+                        </button>
+                      </div>
+
+                      <div className="p-3.5 rounded-2xl bg-cyan-950/25 border border-cyan-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="font-black text-sm sm:text-base text-white flex items-center gap-1.5">
+                            <Shield className="w-4 h-4 text-cyan-400" />
+                            تقویت پادگان و پدافند مرزی
+                          </div>
+                          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                            تقویت پدافند بومی (+۱۸ قدرت پادگان) و خنثی‌سازی شورش‌های احتمالی رقبا.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={me.treasuryB < 10}
+                          onClick={() => {
+                            sound.playOrderConfirm();
+                            onMinorGovernance(minor.id, 'FORTIFY_GARRISON');
+                          }}
+                          className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs sm:text-sm shrink-0 disabled:opacity-40"
+                        >
+                          تحکیم پادگان ($10B)
+                        </button>
+                      </div>
+
+                      <div className="p-3.5 rounded-2xl bg-amber-950/25 border border-amber-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="font-black text-sm sm:text-base text-white flex items-center gap-1.5">
+                            <Handshake className="w-4 h-4 text-amber-400" />
+                            اعطای خودمختاری و تبدیل به هم‌پیمان
+                          </div>
+                          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                            کاهش تنش بین‌المللی (+۲۵ امتیاز سازمان ملل و +۶ رضایت) ضمن حفظ پایگاه نظامی و هم‌سویی دائمی.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sound.playTreatySigned();
+                            onMinorGovernance(minor.id, 'GRANT_AUTONOMY');
+                          }}
+                          className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs sm:text-sm shrink-0"
+                        >
+                          اعطای خودمختاری (رایگان)
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* CASE B: My Aligned Ally — Governance + Optional Annex (NO Coup!) */}
+              {isMyAlly && (
+                <div className="space-y-2.5">
+                  <div className="p-3 rounded-xl bg-cyan-950/35 border border-cyan-500/40 text-xs sm:text-sm text-cyan-200 font-bold flex items-center gap-2">
+                    <Handshake className="w-4 h-4 text-cyan-400 shrink-0" />
+                    «{minor.nameFa}» هم‌پیمان رسمی و پایگاه مقدم شماست (کودتا علیه هم‌پیمان غیرفعال است).
+                  </div>
+
+                  {onMinorGovernance && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        disabled={me.treasuryB < 12}
+                        onClick={() => {
+                          sound.playLevelUp();
+                          onMinorGovernance(minor.id, 'DEVELOP_TERRITORY');
+                        }}
+                        className="p-3.5 rounded-2xl bg-emerald-950/25 hover:bg-emerald-900/35 border border-emerald-500/40 text-right space-y-1 disabled:opacity-40 transition"
+                      >
+                        <div className="font-black text-sm text-emerald-300 flex items-center gap-1.5">
+                          <Building2 className="w-4 h-4" /> سرمایه‌گذاری توسعه ($12B)
+                        </div>
+                        <div className="text-xs text-slate-300">افزایش درآمد و تولید منابع ماهانه متحد</div>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={me.treasuryB < 10}
+                        onClick={() => {
+                          sound.playOrderConfirm();
+                          onMinorGovernance(minor.id, 'FORTIFY_GARRISON');
+                        }}
+                        className="p-3.5 rounded-2xl bg-cyan-950/25 hover:bg-cyan-900/35 border border-cyan-500/40 text-right space-y-1 disabled:opacity-40 transition"
+                      >
+                        <div className="font-black text-sm text-cyan-300 flex items-center gap-1.5">
+                          <Shield className="w-4 h-4" /> تقویت پادگان متحد ($10B)
+                        </div>
+                        <div className="text-xs text-slate-300">+۱۸ قدرت دفاعی برای حفاظت در برابر رقبا</div>
+                      </button>
+                    </div>
+                  )}
+
+                  <details className="p-3 rounded-2xl bg-rose-950/20 border border-rose-500/30">
+                    <summary className="text-xs sm:text-sm font-bold text-rose-300 cursor-pointer select-none">
+                      ⚠️ گزینه اضطراری: الحاق نظامی و لغو اتحاد با «{minor.nameFa}»
+                    </summary>
+                    <div className="mt-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <p className="text-xs text-slate-300">
+                        پیشروی نظامی به کشور هم‌پیمان ({annexEval.winPct}٪ شانس — +{annexEval.expectedProgressPct}٪ پیشروی).
+                      </p>
+                      <button
+                        type="button"
+                        disabled={!annexEval.canExecute}
+                        onClick={() => {
+                          sound.playOrderConfirm();
+                          onQueueMinorOrder(minor.id, 'CONQUER_ANNEX');
+                        }}
+                        className="px-4 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-slate-950 font-black text-xs sm:text-sm shrink-0 disabled:opacity-40"
+                      >
+                        ثبت پیشروی ($28B)
+                      </button>
+                    </div>
+                  </details>
+                </div>
+              )}
+
+              {/* CASE C: Rival-Annexed Territory — Liberation War & Resistance Insurgency (NO Peacetime Pact) */}
+              {isRivalAnnexed && conqueror && (
+                <div className="space-y-2.5">
+                  <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/45 text-xs sm:text-sm text-rose-200 font-bold flex items-center gap-2 flex-wrap">
+                    <Flame className="w-4 h-4 text-rose-400 shrink-0" />
+                    این سرزمین تحت اشغال کامل <CountryFlag countryId={conqueror.id} size="xs" /> {conqueror.nameFa} است.
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-rose-950/25 border border-rose-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-black text-sm sm:text-base text-white flex items-center gap-1.5">
+                          <Swords className="w-4 h-4 text-rose-400" />
+                          ۱. عملیات آزادسازی و بازپس‌گیری خاک
+                        </span>
+                        {annexEval.canExecute && (
+                          <span className="px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-200 font-mono text-xs font-bold">
+                            شانس: {annexEval.winPct}٪ (+{annexEval.expectedProgressPct}٪)
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                        نبرد با پادگان اشغالگر {conqueror.nameFa} برای آزادسازی و تصرف «{minor.nameFa}».
+                      </p>
+                      {annexEval.errorFa && (
+                        <div className="text-xs text-amber-300 font-bold">⚠️ {annexEval.errorFa}</div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!annexEval.canExecute}
+                      onClick={() => {
+                        sound.playOrderConfirm();
+                        onQueueMinorOrder(minor.id, 'CONQUER_ANNEX');
+                      }}
+                      className="px-4 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-slate-950 font-black text-xs sm:text-sm shrink-0 disabled:opacity-40"
+                    >
+                      عملیات آزادسازی ($28B)
+                    </button>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl glass-card border-purple-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-black text-sm sm:text-base text-white flex items-center gap-1.5">
+                          <Flame className="w-4 h-4 text-purple-400" />
+                          ۲. حمایت از شورش و مقاومت مردمی (ضداشغال)
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-purple-500/20 text-purple-200 font-mono text-xs font-bold">
+                          شانس موفقیت: {coupEval.winPct}٪
+                        </span>
+                      </div>
+                      <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                        تشکیل هسته‌های مقاومت برای پایان اشغال {conqueror.nameFa} و هم‌سویی فوری با شما.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sound.playOrderConfirm();
+                        onQueueMinorOrder(minor.id, 'COVERT_COUP');
+                      }}
+                      className="px-4 py-2.5 rounded-xl bg-purple-500 hover:bg-purple-400 text-slate-950 font-black text-xs sm:text-sm shrink-0"
+                    >
+                      حمایت از مقاومت ($18B)
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* CASE D: Independent or Contested — Full 3 Diplomatic/Military/Covert Options */}
+              {!isMyAnnexed && !isMyAlly && !isRivalAnnexed && (
+                <div className="space-y-3">
+                  {/* 1. Progressive Military Conquest */}
+                  <div className="p-3.5 rounded-2xl bg-rose-950/25 border border-rose-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-black text-sm sm:text-base text-white flex items-center gap-1.5">
+                          <Swords className="w-4 h-4 text-rose-400" />
+                          ۱. لشکرکشی مرحله‌ای به «{minor.nameFa}»
+                        </span>
+                        {annexEval.canExecute && (
+                          <span className="px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-200 font-mono text-xs font-bold">
+                            شانس: {annexEval.winPct}٪ (+{annexEval.expectedProgressPct}٪ پیشروی)
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                        هر عملیات موفق حدود {annexEval.expectedProgressPct}٪ خاک را اشغال می‌کند (در ۱۰۰٪ الحاق کامل: +${monthlyGdpGainB}B درآمد ماهانه و منابع نفت/آب/غذا). نیازمند ۱۲ سوخت نفت.
+                      </p>
+                      {annexEval.errorFa && (
+                        <div className="text-xs text-amber-300 font-bold">⚠️ {annexEval.errorFa}</div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!annexEval.canExecute}
+                      onClick={() => {
+                        sound.playOrderConfirm();
+                        onQueueMinorOrder(minor.id, 'CONQUER_ANNEX');
+                      }}
+                      className="px-4 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-slate-950 font-black text-xs sm:text-sm shrink-0 disabled:opacity-40"
+                    >
+                      ثبت پیشروی ($28B)
+                    </button>
+                  </div>
+
+                  {/* 2. Covert Coup d'État */}
+                  <div className="p-3.5 rounded-2xl glass-card border-purple-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-black text-sm sm:text-base text-white flex items-center gap-1.5">
+                          <Eye className="w-4 h-4 text-purple-400" />
+                          ۲. کودتای اطلاعاتی و روی کار آوردن دولت هم‌سو
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-purple-500/20 text-purple-200 font-mono text-xs font-bold">
+                          شانس موفقیت: {coupEval.winPct}٪
+                        </span>
+                      </div>
+                      <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                        خارج کردن کشور از نفوذ رقبا و تبدیل آن به پایگاه مقدم لجستیکی برای عبور ارتش شما.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sound.playOrderConfirm();
+                        onQueueMinorOrder(minor.id, 'COVERT_COUP');
+                      }}
+                      className="px-4 py-2.5 rounded-xl bg-purple-500 hover:bg-purple-400 text-slate-950 font-black text-xs sm:text-sm shrink-0"
+                    >
+                      ثبت کودتا ($18B)
+                    </button>
+                  </div>
+
+                  {/* 3. Instant Diplomatic Base & Economic Pact */}
+                  <div className="p-3.5 rounded-2xl glass-card border-emerald-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="font-black text-sm sm:text-base text-white flex items-center gap-1.5">
+                        <Handshake className="w-4 h-4 text-emerald-400" />
+                        ۳. پیمان سرمایه‌گذاری و پایگاه برون‌مرزی (فوری)
+                      </div>
+                      <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                        احداث پایگاه لجستیکی برای دسترسی زمینی به کشورهای همسایه + سهم اقتصادی ماهانه.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sound.playLevelUp();
+                        onInstantMinorPact(minor.id);
+                      }}
+                      className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm shrink-0"
+                    >
+                      {`امضای پیمان ($${pactCostB}B)`}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
-            <span className="px-2 py-1 rounded-lg bg-slate-950/80 text-[11px] font-mono text-rose-300 shrink-0">
-              $28B · 12🛢️
-            </span>
-          </button>
+          )}
+
+          {me?.isEliminated && (
+            <div className="p-3 rounded-xl bg-rose-950/30 border border-rose-500/30 text-xs sm:text-sm text-rose-200 text-center flex items-center justify-center gap-2">
+              <Flag className="w-4 h-4" /> دولت شما سقوط کرده است (حالت نظاره‌گر فعال).
+            </div>
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 };
