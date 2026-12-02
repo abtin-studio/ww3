@@ -29,7 +29,7 @@ import {
 export const MAX_SMART_ECON_PER_ROUND = 2;
 export const MINOR_BASE_GDP_SHARE = 0.042;
 export const MINOR_GOVERNANCE_SPECS = {
-  DEVELOP_TERRITORY: { costB: 24, maxLevel: 2, gdpBoostPerLevelPct: 35 },
+  DEVELOP_TERRITORY: { costB: 24, maxLevel: 2, gdpBoostPerLevelPct: 35, stabilityBonus: 15, approvalBonus: 3 },
   FORTIFY_GARRISON: { costB: 18, garrisonBonus: 45, stabilityBonus: 12 },
   GRANT_AUTONOMY: { costB: 0, stabilityBonus: 18, approvalBonus: 4 },
 } as const;
@@ -349,7 +349,8 @@ export function getInfraNextCost(
 export function getConstellationUpgradeInfo(
   country: CountryState,
   constellationId: SpaceConstellationId,
-  difficulty: DifficultyLevel = 'NORMAL'
+  difficulty: DifficultyLevel = 'NORMAL',
+  coalitions?: Record<string, Coalition>
 ): {
   currentLevel: number;
   maxLevel: number;
@@ -361,6 +362,8 @@ export function getConstellationUpgradeInfo(
   const spec = SPACE_CONSTELLATIONS_CATALOG[constellationId];
   const cur = getConstellationLevel(country, constellationId);
   const diffMult = getDifficultyPlayerCostMult(difficulty, country.playerId !== null);
+  const coal = country.coalitionId ? coalitions?.[country.coalitionId] : null;
+  const coalTechDiscount = coal?.doctrine === 'TECH_SECURITY' ? 0.1 : 0;
   if (cur >= spec.maxLevel) {
     return {
       currentLevel: cur,
@@ -374,7 +377,7 @@ export function getConstellationUpgradeInfo(
   const nextLv = cur + 1;
   const reqDoc = spec.minSpaceDoctrineByLevel[nextLv] || 0;
   const spaceDoc = country.upgrades.SPACE_ORBITAL || 0;
-  const costB = Math.round((spec.baseCostB + cur * 18) * diffMult);
+  const costB = Math.round((spec.baseCostB + cur * 18) * (1 - coalTechDiscount) * diffMult);
   const fuelCost = 8 + cur * 2;
 
   if (spaceDoc < reqDoc) {
@@ -419,9 +422,10 @@ export function getConstellationUpgradeInfo(
 
 export function getSatelliteLaunchCost(
   country: CountryState,
-  difficulty: DifficultyLevel = 'NORMAL'
+  difficulty: DifficultyLevel = 'NORMAL',
+  coalitions?: Record<string, Coalition>
 ): number {
-  return getConstellationUpgradeInfo(country, 'RECON_OPTICAL', difficulty).costB || 38;
+  return getConstellationUpgradeInfo(country, 'RECON_OPTICAL', difficulty, coalitions).costB || 38;
 }
 
 export function getEmergencyActionCost(country: CountryState, kind: EmergencyActionKind): number {

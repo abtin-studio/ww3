@@ -378,7 +378,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
           {filteredCountries.map((c) => {
             const isMine = c.playerId === playerId;
             const isTakenByOther = Boolean(c.playerId && c.playerId !== playerId);
-            const mil = computeCountryMilitary(c);
+            const mil = computeCountryMilitary(c, room.coalitions);
 
             return (
               <button

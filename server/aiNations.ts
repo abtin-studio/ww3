@@ -689,7 +689,7 @@ export function runLivingWorldAITurn(
     if (ai.treasuryB >= 85 && Math.random() < (ai.aiPersonality === 'SUPERPOWER' ? 0.55 : 0.34)) {
       const satOrder: SpaceConstellationId[] = ['SATCOM_EW', 'RECON_OPTICAL', 'SBIRS_SHIELD', 'GNSS_NAVI'];
       for (const cid of satOrder) {
-        const info = getConstellationUpgradeInfo(ai, cid, diff);
+        const info = getConstellationUpgradeInfo(ai, cid, diff, room.coalitions);
         if (info.canUpgrade && ai.treasuryB >= info.costB + 25) {
           ai.treasuryB -= info.costB;
           ai.oilReserve = Math.max(0, ai.oilReserve - info.fuelCost);
@@ -726,7 +726,7 @@ export function runLivingWorldAITurn(
     }
 
     // 2e. Smart Adaptive Deterrence Army Procurement
-    const mil = computeCountryMilitary(ai);
+    const mil = computeCountryMilitary(ai, room.coalitions);
     const optimalMaxUnits = ai.aiPersonality === 'SUPERPOWER' ? 24 : 18;
     if (ai.treasuryB >= 88 && mil.totalUnits < optimalMaxUnits && Math.random() < aiGrowthChance * 0.68) {
       const buildable = Object.values(WEAPONS_CATALOG).filter(
@@ -824,13 +824,13 @@ export function runLivingWorldAITurn(
       const aggressor = room.countries[ai.lastAttackedBy];
       const hasTruce = (ai.nonAggressionPacts[aggressor.id] || 0) >= room.round;
       if (!hasTruce && ai.treasuryB >= 22) {
-        const aggMil = computeCountryMilitary(aggressor);
-        const canAir = evaluateMilitaryOpDetails(ai, aggressor, 'AIR_SORTIE', room.round, room.minorNations, room.countries).canExecute;
-        const canMsl = evaluateMilitaryOpDetails(ai, aggressor, 'MISSILE_DRONE_STRIKE', room.round, room.minorNations, room.countries).canExecute;
+        const aggMil = computeCountryMilitary(aggressor, room.coalitions);
+        const canAir = evaluateMilitaryOpDetails(ai, aggressor, 'AIR_SORTIE', room.round, room.minorNations, room.countries, room.coalitions).canExecute;
+        const canMsl = evaluateMilitaryOpDetails(ai, aggressor, 'MISSILE_DRONE_STRIKE', room.round, room.minorNations, room.countries, room.coalitions).canExecute;
 
         if (aggMil.interceptRate >= 52 && canAir && canMsl && ai.treasuryB >= 42) {
-          const detAir = evaluateMilitaryOpDetails(ai, aggressor, 'AIR_SORTIE', room.round, room.minorNations, room.countries);
-          const detMsl = evaluateMilitaryOpDetails(ai, aggressor, 'MISSILE_DRONE_STRIKE', room.round, room.minorNations, room.countries);
+          const detAir = evaluateMilitaryOpDetails(ai, aggressor, 'AIR_SORTIE', room.round, room.minorNations, room.countries, room.coalitions);
+          const detMsl = evaluateMilitaryOpDetails(ai, aggressor, 'MISSILE_DRONE_STRIKE', room.round, room.minorNations, room.countries, room.coalitions);
           ai.treasuryB -= 38;
           ai.oilReserve = Math.max(0, ai.oilReserve - detAir.fuelCost - detMsl.fuelCost);
           ai.orders.push(
@@ -872,10 +872,10 @@ export function runLivingWorldAITurn(
           'GROUND_CONQUEST',
         ];
         const validOp = candidates.find(
-          (op) => evaluateMilitaryOpDetails(ai, aggressor, op, room.round, room.minorNations, room.countries).canExecute
+          (op) => evaluateMilitaryOpDetails(ai, aggressor, op, room.round, room.minorNations, room.countries, room.coalitions).canExecute
         );
         if (validOp) {
-          const det = evaluateMilitaryOpDetails(ai, aggressor, validOp, room.round, room.minorNations, room.countries);
+          const det = evaluateMilitaryOpDetails(ai, aggressor, validOp, room.round, room.minorNations, room.countries, room.coalitions);
           const opCost = validOp === 'GROUND_CONQUEST' ? 34 : 20;
           if (ai.treasuryB >= opCost) {
             ai.treasuryB -= opCost;

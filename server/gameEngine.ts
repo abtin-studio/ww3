@@ -1007,7 +1007,7 @@ export function instantUpgradeConstellation(
   if (room.phase !== 'PLANNING') return { ok: false, errorFa: 'پرتاب فضایی فقط در فاز برنامه‌ریزی مجاز است.' };
   if (room.isPaused) return { ok: false, errorFa: 'بازی متوقف شده است.' };
 
-  const info = getConstellationUpgradeInfo(c, constellationId, room.settings.difficulty);
+  const info = getConstellationUpgradeInfo(c, constellationId, room.settings.difficulty, room.coalitions);
   if (!info.canUpgrade) {
     return { ok: false, errorFa: info.lockedReasonFa || 'پیش‌نیاز پرتاب فضایی فراهم نیست.' };
   }
@@ -1655,11 +1655,13 @@ export function executeMinorGovernanceAction(
     minor.gdpB = Math.round(minor.gdpB * 1.22);
     minor.oilBonus = Math.round(minor.oilBonus * 1.25 + (minor.oilBonus > 0 ? 2 : 0));
     minor.foodBonus = Math.round(minor.foodBonus * 1.2 + 2);
+    minor.stability = clamp(minor.stability + devSpec.stabilityBonus, 0, 100);
+    actor.approval = clamp(actor.approval + devSpec.approvalBonus, 0, 100);
     refreshSecretMissions(room);
     updateRankingsAndDefcon(room);
     return {
       ok: true,
-      messageFa: `🏗️ سرمایه‌گذاری در «${minor.nameFa}» انجام شد (توسعه سطح ${minor.developmentLevel}/${devSpec.maxLevel} — درآمد و منابع +${devSpec.gdpBoostPerLevelPct}٪ افزایش یافت)!`,
+      messageFa: `🏗️ سرمایه‌گذاری در «${minor.nameFa}» انجام شد (توسعه سطح ${minor.developmentLevel}/${devSpec.maxLevel} — درآمد و منابع +${devSpec.gdpBoostPerLevelPct}٪، +${devSpec.stabilityBonus} ثبات و +${devSpec.approvalBonus}٪ رضایت)!`,
     };
   }
 
@@ -5492,22 +5494,45 @@ export function sanitizeRoomForPlayer(room: GameRoomState, viewerPlayerId: strin
   const player = viewerPlayerId ? room.players.find((p) => p.id === viewerPlayerId) : null;
   const isGodView = Boolean(player?.isGM) || room.phase === 'FINISHED';
 
+  const maskedPlayers = room.players.map((p, idx) => {
+    const clean = { ...p };
+    delete clean.sessionSecret;
+    if (!isGodView && p.id !== viewerPlayerId) {
+      clean.id = `masked-${idx}`;
+    }
+    return clean;
+  });
+
   if (isGodView) {
-    return room;
+    return {
+      ...room,
+      players: maskedPlayers,
+    };
   }
 
   const myCountryId = player?.countryId || null;
   const myCountry = myCountryId ? room.countries[myCountryId] : null;
   const myCoalitionId = myCountry?.coalitionId || null;
 
-  const maskedPlayers = room.players.map((p, idx) => {
-    const clean = { ...p };
-    delete clean.sessionSecret;
-    if (p.id !== viewerPlayerId) {
-      clean.id = `masked-${idx}`;
+  // During pre-game LOBBY, keep all 20 countries' real starting stats visible for country selection,
+  // while masking other players' raw IDs and sessionSecrets.
+  if (room.phase === 'LOBBY') {
+    const lobbyCountries = {} as Record<CountryId, CountryState>;
+    for (const [cid, c] of Object.entries(room.countries) as [CountryId, CountryState][]) {
+      lobbyCountries[cid] =
+        cid === myCountryId || !c.playerId
+          ? c
+          : {
+              ...c,
+              playerId: c.playerId === viewerPlayerId ? c.playerId : 'human',
+            };
     }
-    return clean;
-  });
+    return {
+      ...room,
+      players: maskedPlayers,
+      countries: lobbyCountries,
+    };
+  }
 
   const maskedCountries = {} as Record<CountryId, CountryState>;
   for (const [cid, c] of Object.entries(room.countries) as [CountryId, CountryState][]) {
@@ -5560,7 +5585,7 @@ export function sanitizeRoomForPlayer(room: GameRoomState, viewerPlayerId: strin
         powerGrid: Math.round(c.powerGrid / 25) * 25,
         radarIntegrity: Math.round(c.radarIntegrity / 25) * 25,
         cyberShield: 50,
-        devastation: Math.round(c.devastation / 20) * 20,
+        devastation: Math.round(c.devastation / 10) * 10,
         approval: Math.round(c.approval / 25) * 25,
         secretAllies: myCountryId && c.secretAllies?.includes(myCountryId) ? [myCountryId] : [],
         secretMissions: [],

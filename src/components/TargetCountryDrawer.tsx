@@ -139,11 +139,12 @@ export const TargetCountryDrawer: React.FC<TargetCountryDrawerProps> = ({
 
   if (!target) return null;
 
-  const myMil = me ? computeCountryMilitary(me) : null;
+  const myMil = me ? computeCountryMilitary(me, room.coalitions) : null;
   const isAlly = Boolean(me?.allies.includes(target.id));
   const isSecretAlly = Boolean(me?.secretAllies?.includes(target.id));
   const iSanctionThem = Boolean(me && target.sanctionedBy.includes(me.id));
   const intelSnapshot = me?.knownIntel[target.id];
+  const hasTargetIntel = Boolean(me && (isAlly || intelSnapshot));
   const rel = me ? me.relations[target.id] ?? 0 : 0;
   const truceUntil = me ? me.nonAggressionPacts[target.id] || 0 : 0;
   const hasActiveTruce = truceUntil >= room.round;
@@ -522,7 +523,8 @@ export const TargetCountryDrawer: React.FC<TargetCountryDrawerProps> = ({
                   op.type,
                   room.round,
                   room.minorNations,
-                  room.countries
+                  room.countries,
+                  room.coalitions
                 );
                 const quotaFull = me.militaryOrdersUsedThisRound >= maxMilOps;
                 const blockedByTruce = hasActiveTruce && op.type !== 'LIBERATION_COUNTEROFFENSIVE';
@@ -542,19 +544,24 @@ export const TargetCountryDrawer: React.FC<TargetCountryDrawerProps> = ({
                     <div className="space-y-1.5">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-black text-sm sm:text-base text-white">{op.title}</span>
-                        {details.canExecute && (
-                          <span
-                            className={`px-2 py-0.5 rounded-md font-mono text-xs font-bold ${
-                              details.winPct >= 65
-                                ? 'bg-emerald-500/20 text-emerald-300'
-                                : details.winPct >= 42
-                                ? 'bg-amber-500/20 text-amber-300'
-                                : 'bg-rose-500/20 text-rose-300'
-                            }`}
-                          >
-                            شانس پیروزی: {details.winPct}٪
-                          </span>
-                        )}
+                        {details.canExecute &&
+                          (hasTargetIntel ? (
+                            <span
+                              className={`px-2 py-0.5 rounded-md font-mono text-xs font-bold ${
+                                details.winPct >= 65
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : details.winPct >= 42
+                                  ? 'bg-amber-500/20 text-amber-300'
+                                  : 'bg-rose-500/20 text-rose-300'
+                              }`}
+                            >
+                              شانس پیروزی: {details.winPct}٪
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-md font-bold text-xs bg-amber-500/15 border border-amber-500/35 text-amber-300">
+                              🔍 بدون شناسایی دقیق (برآورد نامشخص)
+                            </span>
+                          ))}
                         <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 font-mono text-xs flex items-center gap-1">
                           <Fuel className="w-3.5 h-3.5" /> {details.fuelCost} سوخت
                         </span>
@@ -564,7 +571,7 @@ export const TargetCountryDrawer: React.FC<TargetCountryDrawerProps> = ({
                         <div className="text-xs font-bold text-amber-300 bg-amber-500/10 border border-amber-500/30 px-2.5 py-1 rounded-lg">
                           ⚠️ {details.requirementErrorFa}
                         </div>
-                      ) : (
+                      ) : hasTargetIntel || op.type === 'LIBERATION_COUNTEROFFENSIVE' ? (
                         <div className="flex flex-wrap gap-1.5 pt-0.5">
                           {details.factorsFa.map((f, idx) => (
                             <span
@@ -574,6 +581,10 @@ export const TargetCountryDrawer: React.FC<TargetCountryDrawerProps> = ({
                               {f}
                             </span>
                           ))}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-slate-400 pt-0.5">
+                          🛰️ برای نمایش برآورد دقیق توان پدافند هدف، ابتدا جاسوسی یا رصد ماهواره اپتیکال انجام دهید.
                         </div>
                       )}
                     </div>

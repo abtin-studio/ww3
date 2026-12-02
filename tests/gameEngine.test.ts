@@ -52,6 +52,7 @@ import {
   computeEconomyProjection,
   evaluateMilitaryOpDetails,
   evaluateMinorOpDetails,
+  getConstellationUpgradeInfo,
   getMaxSpotSalesPerRound,
   getUpgradeNextCost,
   MINOR_GOVERNANCE_SPECS,
@@ -1048,5 +1049,81 @@ describe('WW3 v7.2.0 Full Audit, Security & Hybrid AI Diplomat Suite', () => {
     const msgBefore = room.messages.length;
     emitProactiveAIDiplomaticCables(room);
     expect(room.messages.length).toBeGreaterThan(msgBefore);
+  });
+
+  it('preserves LOBBY combat stats safely, applies TECH_SECURITY constellation discount, matches DEVELOP_TERRITORY bonuses & restores offline strait/arms chat + BUY trades', () => {
+    const room = createNewRoomState('v72-post', 'Audit Room', 'p-a', 'Host', DEFAULT_SETTINGS);
+    room.phase = 'LOBBY';
+    room.players.push({
+      id: 'p-b',
+      name: 'Guest',
+      countryId: 'US',
+      isHost: false,
+      isGM: false,
+      connected: true,
+      sessionSecret: 'sec-b',
+    });
+    room.countries.US.playerId = 'p-b';
+    room.players[0].countryId = 'IR';
+    room.countries.IR.playerId = 'p-a';
+
+    // LOBBY masking hides sessionSecret & other playerId while keeping real starting military stats
+    const lobbyView = sanitizeRoomForPlayer(room, 'p-a');
+    expect(lobbyView.players.every((p) => p.sessionSecret === undefined)).toBe(true);
+    expect(lobbyView.players.find((p) => p.countryId === 'US')?.id).not.toBe('p-b');
+    expect(lobbyView.countries.US.playerId).toBe('human');
+    expect(Object.keys(lobbyView.countries.US.weapons).length).toBeGreaterThan(0);
+
+    // PLANNING devastation rounding (step 10) on unscouted rival US keeps >= 35 peace cost threshold accurate
+    room.phase = 'PLANNING';
+    room.countries.US.devastation = 34;
+    expect(sanitizeRoomForPlayer(room, 'p-a').countries.US.devastation).toBe(30);
+    room.countries.US.devastation = 35;
+    expect(sanitizeRoomForPlayer(room, 'p-a').countries.US.devastation).toBe(40);
+
+    // TECH_SECURITY gives 10% discount on constellations too
+    const ir = room.countries.IR;
+    ir.upgrades.SPACE_ORBITAL = 5;
+    const baseSatCost = getConstellationUpgradeInfo(ir, 'RECON_OPTICAL', room.settings.difficulty).costB;
+    ir.treasuryB = 300;
+    expect(createCoalition(room, 'IR', 'اتحاد فناوری تست', 'TECH_SECURITY').ok).toBe(true);
+    const discountedSatCost = getConstellationUpgradeInfo(
+      ir,
+      'RECON_OPTICAL',
+      room.settings.difficulty,
+      room.coalitions
+    ).costB;
+    expect(discountedSatCost).toBeLessThan(baseSatCost);
+
+    // DEVELOP_TERRITORY increases stability (+15) and approval (+3) matching MINOR_GOVERNANCE_SPECS
+    const minorKey = Object.keys(room.minorNations)[0];
+    const minor = room.minorNations[minorKey];
+    minor.conqueredBy = 'IR';
+    minor.stability = 50;
+    ir.approval = 60;
+    expect(executeMinorGovernanceAction(room, 'IR', minorKey, 'DEVELOP_TERRITORY').ok).toBe(true);
+    expect(minor.stability).toBe(50 + MINOR_GOVERNANCE_SPECS.DEVELOP_TERRITORY.stabilityBonus);
+    expect(ir.approval).toBe(60 + MINOR_GOVERNANCE_SPECS.DEVELOP_TERRITORY.approvalBonus);
+
+    // Offline strait & weapons chat + BUY direction guardrail
+    const straitReply = processInteractiveAIChat(room, room.countries.EG, ir, 'وضعیت تنگه سوئز چطوره؟');
+    expect(straitReply.replyText).toContain('سوئز');
+    const weaponsReply = processInteractiveAIChat(room, room.countries.RU, ir, 'میخوام جنگنده و موشک بخرم');
+    expect(weaponsReply.replyText).toContain('تسلیحات');
+
+    ir.oilReserve = 120;
+    room.countries.DE.treasuryB = 120;
+    const buyGuard = applyDiplomaticOutcomeGuardrails(room, room.countries.DE, ir, {
+      replyText: 'پیشنهاد خرید نفت از شما ارسال شد.',
+      relationDelta: 1,
+      intent: 'TRADE_OFFER',
+      tradeProposal: {
+        offerType: 'OIL',
+        direction: 'BUY',
+        amount: 40,
+        priceB: 20,
+      },
+    });
+    expect(buyGuard.generatedTrade?.direction).toBe('BUY');
   });
 });

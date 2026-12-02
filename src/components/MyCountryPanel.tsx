@@ -36,6 +36,7 @@ import {
   getSpaceBenefitsSummary,
   getTotalConstellationSatellites,
   getUpgradeNextCost,
+  MAX_SMART_ECON_PER_ROUND,
 } from '../../shared/advisor';
 import {
   INFRASTRUCTURE_CATALOG,
@@ -139,8 +140,8 @@ export const MyCountryPanel: React.FC<MyCountryPanelProps> = ({
   );
   const spaceBenefits = getSpaceBenefitsSummary(me);
   const reconCountryIds = Object.keys(me.knownIntel || {}) as CountryId[];
-  const smartEconLeft = Math.max(0, 2 - (me.smartEconUsedThisRound || 0));
-  const mil = computeCountryMilitary(me);
+  const smartEconLeft = Math.max(0, MAX_SMART_ECON_PER_ROUND - (me.smartEconUsedThisRound || 0));
+  const mil = computeCountryMilitary(me, room.coalitions);
   const spot = getGlobalSpotPrices(room.market);
   const sellFactor = me.sanctionedBy.length > 0 ? 0.88 : 1;
   const oilSellCashB = Math.max(6, Math.round(spot.oilSell50B * sellFactor));
@@ -432,7 +433,7 @@ export const MyCountryPanel: React.FC<MyCountryPanelProps> = ({
                 <div className="space-y-2 pt-2 border-t border-slate-800/80">
                   <div className="flex items-center justify-between flex-wrap gap-1">
                     <span className="text-xs sm:text-sm font-black text-amber-300">
-                      💡 ابتکارهای درآمدزایی هوشمند ({smartEconLeft}/۲ سهمیه باقی‌مانده این ماه)
+                      💡 ابتکارهای درآمدزایی هوشمند ({smartEconLeft}/{MAX_SMART_ECON_PER_ROUND} سهمیه باقی‌مانده این ماه)
                     </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -864,7 +865,7 @@ export const MyCountryPanel: React.FC<MyCountryPanelProps> = ({
           <div className="grid grid-cols-1 gap-2.5">
             {(Object.keys(SPACE_CONSTELLATIONS_CATALOG) as SpaceConstellationId[]).map((cid) => {
               const spec = SPACE_CONSTELLATIONS_CATALOG[cid];
-              const info = getConstellationUpgradeInfo(me, cid, room.settings.difficulty);
+              const info = getConstellationUpgradeInfo(me, cid, room.settings.difficulty, room.coalitions);
               const maxed = info.currentLevel >= spec.maxLevel;
 
               return (

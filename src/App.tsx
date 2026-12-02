@@ -348,14 +348,15 @@ export const App: React.FC = () => {
       }
     });
 
-    socket.on('ai:typing', (ev: { countryId: CountryId; isTyping: boolean }) => {
-      if (!ev?.countryId) return;
+    socket.on('ai:typing', (ev: { countryId?: CountryId; fromCountry?: CountryId; isTyping: boolean }) => {
+      const senderCid = ev?.fromCountry || ev?.countryId;
+      if (!senderCid) return;
       setAiTypingCountries((prev) =>
         ev.isTyping
-          ? prev.includes(ev.countryId)
+          ? prev.includes(senderCid)
             ? prev
-            : [...prev, ev.countryId]
-          : prev.filter((id) => id !== ev.countryId)
+            : [...prev, senderCid]
+          : prev.filter((id) => id !== senderCid)
       );
     });
 
@@ -382,10 +383,13 @@ export const App: React.FC = () => {
                   // ignore
                 }
               } else if (res && !res.ok) {
+                const expiredMsg =
+                  'نشست قبلی روی سرور منقضی یا ریست شده است؛ در صورت داشتن فایل .ww3save.json از صفحه اول بازیابی کنید.';
                 localStorage.removeItem('ww3_saved_room');
                 localStorage.removeItem('ww3_session_secret');
+                setErrorFa(expiredMsg);
                 setToast({
-                  text: 'نشست قبلی روی سرور منقضی یا ریست شده است؛ در صورت داشتن فایل .ww3save.json از صفحه اول بازیابی کنید.',
+                  text: expiredMsg,
                   tone: 'warn',
                 });
                 setTimeout(() => setToast(null), 6000);
@@ -655,47 +659,74 @@ export const App: React.FC = () => {
     });
   };
 
+  const globalConnectionAndToastBanners = (
+    <>
+      {!socketConnected && (
+        <div className="bg-amber-500 text-slate-950 text-xs font-black py-1.5 px-4 text-center flex items-center justify-center gap-2 z-50 sticky top-0">
+          <WifiOff className="w-4 h-4 animate-bounce" />
+          {wakingServer
+            ? 'سرور Render در حال بیدار شدن یا اتصال مجدد است (~۳۰ ثانیه شکیبا باشید)...'
+            : 'در حال اتصال مجدد خودکار به سرور اتاق جنگ...'}
+        </div>
+      )}
+
+      {toast && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl shadow-2xl border text-xs sm:text-sm font-bold glass-panel border-slate-600 animate-panel-in">
+          <span className={toast.tone === 'ok' ? 'text-emerald-300' : 'text-rose-300'}>
+            {toast.text}
+          </span>
+        </div>
+      )}
+    </>
+  );
+
   if (!room) {
     return (
-      <LandingScreen
-        initialRoomCode={urlRoom}
-        defaultPlayerName={defaultName}
-        errorFa={errorFa}
-        busy={busy}
-        onCreateLobby={handleCreateLobby}
-        onJoinLobby={handleJoinLobby}
-        onLoadSavedGame={handleLoadSavedGame}
-      />
+      <>
+        {globalConnectionAndToastBanners}
+        <LandingScreen
+          initialRoomCode={urlRoom}
+          defaultPlayerName={defaultName}
+          errorFa={errorFa}
+          busy={busy}
+          onCreateLobby={handleCreateLobby}
+          onJoinLobby={handleJoinLobby}
+          onLoadSavedGame={handleLoadSavedGame}
+        />
+      </>
     );
   }
 
   if (room.phase === 'LOBBY') {
     return (
-      <LobbyScreen
-        room={room}
-        playerId={playerId}
-        errorFa={errorFa}
-        onLeaveLobby={handleLeaveRoom}
-        onToggleLobbyReady={() => socketRef.current?.emit('lobby:toggle_ready')}
-        onSelectRole={(countryId, asGM) => {
-          setErrorFa(null);
-          socketRef.current?.emit(
-            'lobby:select_role',
-            { countryId, asGM },
-            (res: { ok: boolean; errorFa?: string }) => {
+      <>
+        {globalConnectionAndToastBanners}
+        <LobbyScreen
+          room={room}
+          playerId={playerId}
+          errorFa={errorFa}
+          onLeaveLobby={handleLeaveRoom}
+          onToggleLobbyReady={() => socketRef.current?.emit('lobby:toggle_ready')}
+          onSelectRole={(countryId, asGM) => {
+            setErrorFa(null);
+            socketRef.current?.emit(
+              'lobby:select_role',
+              { countryId, asGM },
+              (res: { ok: boolean; errorFa?: string }) => {
+                if (!res.ok && res.errorFa) setErrorFa(res.errorFa);
+              }
+            );
+          }}
+          onUpdateSettings={(partial: Partial<GameSettings>) => {
+            socketRef.current?.emit('lobby:update_settings', partial);
+          }}
+          onStartGame={() => {
+            socketRef.current?.emit('lobby:start', (res: { ok: boolean; errorFa?: string }) => {
               if (!res.ok && res.errorFa) setErrorFa(res.errorFa);
-            }
-          );
-        }}
-        onUpdateSettings={(partial: Partial<GameSettings>) => {
-          socketRef.current?.emit('lobby:update_settings', partial);
-        }}
-        onStartGame={() => {
-          socketRef.current?.emit('lobby:start', (res: { ok: boolean; errorFa?: string }) => {
-            if (!res.ok && res.errorFa) setErrorFa(res.errorFa);
-          });
-        }}
-      />
+            });
+          }}
+        />
+      </>
     );
   }
 
@@ -852,22 +883,7 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-screen tactical-grid-bg text-slate-100 flex flex-col pb-16 lg:pb-0">
-      {!socketConnected && (
-        <div className="bg-amber-500 text-slate-950 text-xs font-black py-1.5 px-4 text-center flex items-center justify-center gap-2 z-50">
-          <WifiOff className="w-4 h-4 animate-bounce" />
-          {wakingServer
-            ? 'سرور Render در حال بیدار شدن یا اتصال مجدد است (~۳۰ ثانیه شکیبا باشید)...'
-            : 'در حال اتصال مجدد خودکار به سرور اتاق جنگ...'}
-        </div>
-      )}
-
-      {toast && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl shadow-2xl border text-xs sm:text-sm font-bold glass-panel border-slate-600 animate-panel-in">
-          <span className={toast.tone === 'ok' ? 'text-emerald-300' : 'text-rose-300'}>
-            {toast.text}
-          </span>
-        </div>
-      )}
+      {globalConnectionAndToastBanners}
 
       {/* Live In-Game Notification Banner Stack */}
       {notifications.length > 0 && (

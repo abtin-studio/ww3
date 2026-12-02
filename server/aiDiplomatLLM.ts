@@ -1,4 +1,5 @@
 import { computeCountryMilitary, getGlobalSpotPrices } from '../shared/advisor.js';
+import { WEAPONS_CATALOG } from '../shared/realWorldData.js';
 import {
   CountryId,
   CountryState,
@@ -88,13 +89,19 @@ function findMentionedCountry(
   normalizedMsg: string,
   excludeIds: CountryId[]
 ): CountryState | undefined {
+  const tokens = new Set(normalizedMsg.split(' ').filter(Boolean));
   for (const c of Object.values(room.countries)) {
     if (excludeIds.includes(c.id) || c.isEliminated) continue;
     const normName = normalizeFaText(c.nameFa);
     if (normName && normalizedMsg.includes(normName)) return c;
     const aliases = COUNTRY_ALIASES[c.id] || [];
     for (const alias of aliases) {
-      if (normalizedMsg.includes(normalizeFaText(alias))) return c;
+      const normAlias = normalizeFaText(alias);
+      if (/^[a-z]{2,4}$/.test(normAlias)) {
+        if (tokens.has(normAlias)) return c;
+      } else if (normalizedMsg.includes(normAlias)) {
+        return c;
+      }
     }
   }
   return undefined;
@@ -102,6 +109,11 @@ function findMentionedCountry(
 
 function hasAnyKeyword(normMsg: string, keywords: string[]): boolean {
   return keywords.some((kw) => normMsg.includes(normalizeFaText(kw)));
+}
+
+function hasWholeToken(normMsg: string, token: string): boolean {
+  const normToken = normalizeFaText(token);
+  return normMsg.split(' ').includes(normToken);
 }
 
 function evaluateOfflineDiplomat(
@@ -146,8 +158,11 @@ function evaluateOfflineDiplomat(
     };
   }
 
-  // 2. Threat / Ultimatum
-  if (hasAnyKeyword(norm, ['تهدید', 'اولتیماتوم', 'عقب نشینی', 'تسلیم', 'جنگ', 'نابود'])) {
+  // 2. Threat / Ultimatum (check 'جنگ' as whole word so 'جنگنده' triggers weapons, not threat!)
+  if (
+    hasAnyKeyword(norm, ['تهدید', 'اولتیماتوم', 'عقب نشینی', 'تسلیم', 'نابود', 'اعلان جنگ']) ||
+    hasWholeToken(norm, 'جنگ')
+  ) {
     const myDet = humMil.attackScore + humMil.defenseScore * 0.5 + humanCountry.warheads * 24;
     const aiDet = aiMil.attackScore + aiMil.defenseScore * 0.7 + aiCountry.warheads * 24;
     if (myDet > aiDet * 1.32 && !aiCountry.isUNVetoMember) {
@@ -202,6 +217,29 @@ function evaluateOfflineDiplomat(
     }
     return {
       replyText: `نمایندگی ${aiCountry.nameFa} در سازمان ملل: در حال حاضر قطعنامه فعالی در صحن علنی نیست؛ مواضع ما تابع امنیت ملی و اتحادهاست.`,
+      relationDelta: 0,
+      intent: 'NONE',
+    };
+  }
+
+  // 3b. Chokepoint / Strait Diplomacy
+  if (hasAnyKeyword(norm, ['تنگه', 'ابراه', 'هرمز', 'سوئز', 'مالاکا', 'بسفر', 'باب المندب', 'جبل طارق'])) {
+    const controlledCp = Object.values(room.chokepoints).find((cp) => cp.controller === aiCountry.id);
+    if (controlledCp) {
+      const statusFa =
+        controlledCp.status === 'OPEN' ? 'آزاد' : controlledCp.status === 'RESTRICTED' ? 'بازرسی نظامی' : 'مسدود';
+      const lockInfo =
+        controlledCp.lockedUntilRound && room.round <= controlledCp.lockedUntilRound
+          ? ` (متعهد به ثبات وضعیت تا ماه ${controlledCp.lockedUntilRound})`
+          : '';
+      return {
+        replyText: `فرماندهی دریایی ${aiCountry.nameFa}: وضعیت کنونی «${controlledCp.nameFa}» در حالت «${statusFa}» است${lockInfo}. برای توافق رسمی تغییر وضعیت تنگه با ضمانت ۳ ماهه، از پنل «درخواست‌ها و پیمان» روی نقشه اقدام کنید.`,
+        relationDelta: 0,
+        intent: 'NONE',
+      };
+    }
+    return {
+      replyText: `وزارت خارجه ${aiCountry.nameFa}: ما کنترل مستقیم آبراه استراتژیکی نداریم، اما از امنیت کشتیرانی و ثبات بازار انرژی (نفت: $${room.market.oilPriceUsd}) حمایت می‌کنیم.`,
       relationDelta: 0,
       intent: 'NONE',
     };
@@ -266,6 +304,36 @@ function evaluateOfflineDiplomat(
         },
       };
     }
+  }
+
+  // 4b. Weapons / Defense Exports inquiry
+  if (hasAnyKeyword(norm, ['سلاح', 'موشک', 'جنگنده', 'پدافند', 'تانک', 'پهپاد', 'زیردریایی'])) {
+    const indigenous = Object.values(WEAPONS_CATALOG).filter((w) => w.originCountry === aiCountry.id);
+    if (indigenous.length === 0) {
+      return {
+        replyText: `وزارت دفاع ${aiCountry.nameFa}: کشور ما صادرکننده عمده تسلیحات بومی نیست، اما در چارچوب ائتلاف‌های دفاعی آماده همکاری امنیتی هستیم.`,
+        relationDelta: 0,
+        intent: 'NONE',
+      };
+    }
+    if (humanCountry.sanctionedBy.includes(aiCountry.id) || rel < -25) {
+      return {
+        replyText: `وزارت دفاع ${aiCountry.nameFa}: با توجه به سطح روابط (${rel}) یا تحریم‌ها، صادرات تسلیحات بومی به کشور شما در حال حاضر ممنوع است.`,
+        relationDelta: 0,
+        intent: 'NONE',
+      };
+    }
+    const sampleNames = indigenous
+      .slice(0, 3)
+      .map((w) => w.nameFa)
+      .join('، ');
+    return {
+      replyText: `وزارت دفاع ${aiCountry.nameFa}: سامانه‌های بومی ما شامل (${sampleNames}) است. از بخش «خرید تسلیحات بومی» در منوی کشور ما روی نقشه سفارش دهید${
+        aiCountry.allies.includes(humanCountry.id) ? ' (با تخفیف ویژه متحد رسمی!).' : '.'
+      }`,
+      relationDelta: 1,
+      intent: 'NONE',
+    };
   }
 
   // 5. Lift Sanctions inquiry
@@ -376,19 +444,24 @@ export function applyDiplomaticOutcomeGuardrails(
   const sanctioned =
     humanCountry.sanctionedBy.includes(aiCountry.id) || aiCountry.sanctionedBy.includes(humanCountry.id);
 
-  // Validate TRADE_OFFER strictly against reserves, sanctions & market fair prices
+  // Validate TRADE_OFFER strictly against reserves, treasury, sanctions & market fair prices
   if (draft.intent === 'TRADE_OFFER' && draft.tradeProposal && !sanctioned && newRel >= -30) {
     const kind = draft.tradeProposal.offerType;
+    const reqDir = draft.tradeProposal.direction === 'BUY' ? 'BUY' : 'SELL';
     const spot = getGlobalSpotPrices(room.market);
     const amount = clamp(Math.round(draft.tradeProposal.amount || 40), 20, 80);
-    const reserve =
+    const aiReserve =
       kind === 'OIL' ? aiCountry.oilReserve : kind === 'FOOD' ? aiCountry.foodReserve : aiCountry.gasReserve;
-    const baseUnit50 =
+    const humanReserve =
+      kind === 'OIL' ? humanCountry.oilReserve : kind === 'FOOD' ? humanCountry.foodReserve : humanCountry.gasReserve;
+    const baseSell50 =
       kind === 'OIL' ? spot.oilSell50B : kind === 'FOOD' ? spot.foodSell50B : spot.gasSell50B;
+    const baseBuy50 =
+      kind === 'OIL' ? spot.oilBuy50B : kind === 'FOOD' ? spot.foodBuy50B : spot.gasBuy50B;
     const unitLabel = kind === 'OIL' ? 'نفت' : kind === 'FOOD' ? 'غلات' : 'گاز';
 
-    if (reserve >= amount + 30) {
-      const fairPrice = Math.max(8, Math.round((baseUnit50 / 50) * amount * 0.9));
+    if (reqDir === 'SELL' && aiReserve >= amount + 30) {
+      const fairPrice = Math.max(8, Math.round((baseSell50 / 50) * amount * 0.9));
       const generatedTrade: TradeOffer = {
         id: uid('ai-trd'),
         round: room.round,
@@ -402,6 +475,25 @@ export function applyDiplomaticOutcomeGuardrails(
         status: 'PENDING',
       };
       return { replyText: safeReply, generatedTrade };
+    }
+
+    if (reqDir === 'BUY' && humanReserve >= amount + 20) {
+      const buyFairPrice = Math.max(10, Math.round((baseBuy50 / 50) * amount * 1.05));
+      if (aiCountry.treasuryB >= buyFairPrice) {
+        const generatedTrade: TradeOffer = {
+          id: uid('ai-trd'),
+          round: room.round,
+          from: aiCountry.id,
+          to: humanCountry.id,
+          offerType: kind,
+          amount,
+          priceB: buyFairPrice,
+          direction: 'BUY',
+          noteFa: `پیشنهاد خرید ${amount} واحد ${unitLabel} از ${humanCountry.nameFa} به مبلغ $${buyFairPrice}B`,
+          status: 'PENDING',
+        };
+        return { replyText: safeReply, generatedTrade };
+      }
     }
   }
 

@@ -159,7 +159,12 @@ export function createAppServer() {
       if (!sock || !sess) continue;
       const p = room.players.find((x) => x.id === sess.playerId);
       if (p?.countryId === targetCountryId) {
-        sock.emit('ai:typing', { fromCountry: fromCountryId, toCountry: targetCountryId, isTyping });
+        sock.emit('ai:typing', {
+          countryId: fromCountryId,
+          fromCountry: fromCountryId,
+          toCountry: targetCountryId,
+          isTyping,
+        });
       }
     }
   }
