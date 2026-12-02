@@ -100,7 +100,7 @@ export const LobbyScreen: React.FC<LobbyScreenProps> = ({
             <div className="space-y-1">
               <div className="flex items-center gap-2.5 flex-wrap">
                 <span className="px-2.5 py-0.5 rounded-lg bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 text-xs font-black">
-                  مدار قدرت ۷.۰
+                  مدار قدرت ۷.۱.۱
                 </span>
                 {!isSingle && (
                   <span className="px-3 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 font-mono font-bold text-emerald-300 text-sm tracking-widest">

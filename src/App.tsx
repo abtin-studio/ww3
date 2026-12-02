@@ -861,7 +861,7 @@ export const App: React.FC = () => {
           <div className="w-full max-w-xl glass-panel rounded-3xl p-5 sm:p-6 space-y-4 animate-panel-in">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h2 className="text-base sm:text-lg font-black text-emerald-300">
-                ⚡ راهنمای فرماندهی کل مدار قدرت ۷.۰
+                ⚡ راهنمای فرماندهی کل مدار قدرت ۷.۱.۱
               </h2>
               <button
                 type="button"
@@ -1220,7 +1220,7 @@ export const App: React.FC = () => {
                   className="w-full px-3 py-2 rounded-xl hover:bg-slate-800/80 text-emerald-300 font-bold flex items-center gap-2 text-right"
                 >
                   <HelpCircle className="w-4 h-4" />
-                  <span>راهنمای سریع نسخه ۷.۱</span>
+                  <span>راهنمای سریع نسخه ۷.۱.۱</span>
                 </button>
 
                 <div className="border-t border-slate-800 my-1" />

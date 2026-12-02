@@ -1,10 +1,11 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { geoNaturalEarth1, geoPath, GeoPermissibleObjects } from 'd3-geo';
 import { ZoomIn, ZoomOut, RotateCcw, Crosshair, Tag } from 'lucide-react';
 import * as topojson from 'topojson-client';
 import worldAtlas from 'world-atlas/countries-110m.json';
 import { ALL_COUNTRY_IDS } from '../../shared/realWorldData';
 import {
+  ChokepointId,
   ChokepointState,
   CountryId,
   CountryState,
@@ -14,6 +15,14 @@ import {
 } from '../../shared/types';
 import { sound } from '../utils/sound';
 import { CountryFlag, EMPIRE_COLORS, SHORT_NAME_FA } from './CountryFlag';
+
+const CHOKEPOINT_SHORT_FA: Record<ChokepointId, string> = {
+  HORMUZ: 'تنگه هرمز',
+  SUEZ: 'کانال سوئز',
+  MALACCA: 'تنگه مالاکا',
+  BOSPHORUS: 'تنگه بسفر',
+  GIBRALTAR: 'جبل‌الطارق',
+};
 
 interface WorldMapProps {
   room: GameRoomState;
@@ -52,6 +61,8 @@ const WorldMapInner: React.FC<WorldMapProps> = ({
     flagId?: CountryId | null;
   } | null>(null);
 
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const dragRef = useRef<{
     pointerDown: boolean;
     moved: boolean;
@@ -280,13 +291,28 @@ const WorldMapInner: React.FC<WorldMapProps> = ({
     setPan(clampPan(MAP_W / 2 - cx * nextZoom, MAP_H / 2 - cy * nextZoom, nextZoom));
   };
 
-  const handleWheel = (e: React.WheelEvent<SVGSVGElement>) => {
-    e.preventDefault();
-    const rect = e.currentTarget.getBoundingClientRect();
-    const mx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * MAP_W;
-    const my = ((e.clientY - rect.top) / Math.max(1, rect.height)) * MAP_H;
-    applyZoom(e.deltaY < 0 ? 1.26 : 0.79, mx, my);
+  const wheelHandlerRef = useRef<(deltaY: number, clientX: number, clientY: number) => void>(() => {});
+  wheelHandlerRef.current = (deltaY: number, clientX: number, clientY: number) => {
+    const svgEl = svgRef.current;
+    if (!svgEl) return;
+    const rect = svgEl.getBoundingClientRect();
+    const mx = ((clientX - rect.left) / Math.max(1, rect.width)) * MAP_W;
+    const my = ((clientY - rect.top) / Math.max(1, rect.height)) * MAP_H;
+    applyZoom(deltaY < 0 ? 1.24 : 0.81, mx, my);
   };
+
+  useEffect(() => {
+    const el = mapContainerRef.current;
+    if (!el) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      // Unconditionally trap wheel scroll inside map so host page never scrolls during zoom
+      e.preventDefault();
+      e.stopPropagation();
+      wheelHandlerRef.current(e.deltaY, e.clientX, e.clientY);
+    };
+    el.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onNativeWheel);
+  }, []);
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     dragRef.current = {
@@ -331,7 +357,10 @@ const WorldMapInner: React.FC<WorldMapProps> = ({
   const myPendingOrders: GameOrder[] = myCountry ? myCountry.orders : [];
 
   return (
-    <div className="relative w-full h-full min-h-[370px] sm:min-h-[480px] glass-panel rounded-2xl overflow-hidden select-none">
+    <div
+      ref={mapContainerRef}
+      className="relative w-full h-full min-h-[370px] sm:min-h-[480px] glass-panel rounded-2xl overflow-hidden select-none overscroll-none"
+    >
       {/* Sleek Unified Top-Right Layer & Arc Switchers */}
       <div className="absolute top-2.5 right-2.5 z-10 flex flex-wrap items-center gap-1.5">
         <div className="p-0.5 rounded-xl bg-[#071529]/90 border border-slate-700/80 backdrop-blur-md flex items-center gap-0.5 text-[11px] font-bold shadow-lg">
@@ -480,6 +509,9 @@ const WorldMapInner: React.FC<WorldMapProps> = ({
           <span className="flex items-center gap-1">
             <span className="w-2 h-2 rounded-full bg-amber-400 inline-block" /> بازیکن رقیب
           </span>
+          <span className="flex items-center gap-1 text-emerald-300 font-bold">
+            ◆ تنگه راهبردی
+          </span>
           <span className="hidden md:inline text-slate-400">
             • زوم کنید تا برچسب تمام پایتخت‌ها باز شود
           </span>
@@ -492,9 +524,9 @@ const WorldMapInner: React.FC<WorldMapProps> = ({
       </div>
 
       <svg
+        ref={svgRef}
         viewBox={`0 0 ${MAP_W} ${MAP_H}`}
         className="w-full h-full cursor-grab active:cursor-grabbing touch-none"
-        onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -725,37 +757,6 @@ const WorldMapInner: React.FC<WorldMapProps> = ({
             );
           })}
 
-          {/* Sleek Maritime Chokepoint Diamonds */}
-          {Object.values(room.chokepoints).map((cp: ChokepointState) => {
-            const [x, y] = projectPoint(cp.coordinates);
-            const color =
-              cp.status === 'BLOCKADED'
-                ? '#ef4444'
-                : cp.status === 'RESTRICTED'
-                ? '#f59e0b'
-                : '#10b981';
-
-            return (
-              <g key={cp.id} transform={`translate(${x}, ${y}) scale(${invScale})`}>
-                {cp.status !== 'OPEN' && (
-                  <circle cx={0} cy={0} r={8} fill={color} fillOpacity={0.25}>
-                    <animate attributeName="r" values="4;12;4" dur="2s" repeatCount="indefinite" />
-                    <animate attributeName="fill-opacity" values="0.45;0.05;0.45" dur="2s" repeatCount="indefinite" />
-                  </circle>
-                )}
-                <polygon
-                  points="0,-3.8 3.8,0 0,3.8 -3.8,0"
-                  fill={color}
-                  stroke="#020617"
-                  strokeWidth={0.85}
-                />
-                <title>{`${cp.nameFa} (کنترل: ${room.countries[cp.controller]?.nameFa || cp.controller}) — ${
-                  cp.status === 'OPEN' ? 'آزاد' : cp.status === 'RESTRICTED' ? 'بازرسی نظامی' : 'مسدود شده!'
-                }`}</title>
-              </g>
-            );
-          })}
-
           {/* Filtered Operational Trajectories */}
           {renderedArcs.map((arc) => (
             <path
@@ -770,6 +771,106 @@ const WorldMapInner: React.FC<WorldMapProps> = ({
               pointerEvents="none"
             />
           ))}
+
+          {/* High-Visibility Interactive Maritime Chokepoint Beacons */}
+          {Object.values(room.chokepoints).map((cp: ChokepointState) => {
+            const [x, y] = projectPoint(cp.coordinates);
+            const color =
+              cp.status === 'BLOCKADED'
+                ? '#ef4444'
+                : cp.status === 'RESTRICTED'
+                ? '#f59e0b'
+                : '#10b981';
+            const shortLabel = CHOKEPOINT_SHORT_FA[cp.id] || cp.nameFa;
+            const isLocked = Boolean(cp.lockedUntilRound && cp.lockedUntilRound >= room.round);
+            const pillText = `${shortLabel}${isLocked ? ' 🔒' : ''}`;
+            const pillW = Math.max(36, Math.min(62, pillText.length * 4.2 + 12));
+            const statusText =
+              cp.status === 'OPEN'
+                ? '🟢 آبراه آزاد بین‌المللی'
+                : cp.status === 'RESTRICTED'
+                ? '🟡 بازرسی و محدودیت نظامی'
+                : '🔴 مسدودسازی کامل نظامی!';
+
+            return (
+              <g
+                key={cp.id}
+                transform={`translate(${x}, ${y}) scale(${invScale})`}
+                className="cursor-pointer"
+                onMouseEnter={() =>
+                  setHoveredInfo({
+                    nameFa: `⚓ ${cp.nameFa}`,
+                    subtitleFa: `کنترل‌کننده: ${room.countries[cp.controller]?.nameFa || cp.controller}${
+                      isLocked ? ` • متعهد تا ماه ${cp.lockedUntilRound}` : ''
+                    }`,
+                    tagFa: statusText,
+                    flagId: cp.controller,
+                  })
+                }
+                onMouseLeave={() => setHoveredInfo(null)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (dragRef.current.moved) return;
+                  sound.playNavalHorn();
+                  onSelectCountry(cp.controller);
+                }}
+              >
+                {(cp.status !== 'OPEN' || colorLayer === 'ENERGY') && (
+                  <circle cx={0} cy={0} r={10.5} fill={color} fillOpacity={0.22}>
+                    <animate attributeName="r" values="6;15;6" dur="2s" repeatCount="indefinite" />
+                    <animate attributeName="fill-opacity" values="0.45;0.04;0.45" dur="2s" repeatCount="indefinite" />
+                  </circle>
+                )}
+                <circle
+                  cx={0}
+                  cy={0}
+                  r={7.5}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={0.8}
+                  strokeDasharray="2 1.4"
+                  strokeOpacity={0.72}
+                />
+                {/* Glowing Dark-Navy Diamond Beacon */}
+                <polygon
+                  points="0,-5.4 5.4,0 0,5.4 -5.4,0"
+                  fill="#071428"
+                  stroke={color}
+                  strokeWidth={1.35}
+                />
+                <circle cx={0} cy={0} r={2.1} fill={color} />
+                {/* Controller Vector Flag above Beacon */}
+                <CountryFlag
+                  countryId={cp.controller}
+                  svgPos={{ x: -5, y: -13.2, width: 10, height: 6.8 }}
+                />
+                {/* Crisp Compact Strait Label Pill */}
+                <g transform="translate(0, 8.2)">
+                  <rect
+                    x={-pillW / 2}
+                    y={-4.6}
+                    width={pillW}
+                    height={9.5}
+                    rx={3.2}
+                    fill="#040d1d"
+                    fillOpacity={0.94}
+                    stroke={color}
+                    strokeWidth={0.75}
+                  />
+                  <text
+                    x={0}
+                    y={1.8}
+                    textAnchor="middle"
+                    fill="#f8fafc"
+                    fontSize={5.5}
+                    fontWeight="bold"
+                  >
+                    {pillText}
+                  </text>
+                </g>
+              </g>
+            );
+          })}
 
           {/* Smart Level-of-Detail (LOD) Capital Pins — Zero Overlap Clutter at Default Zoom! */}
           {Object.values(room.countries).map((c) => {

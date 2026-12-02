@@ -451,7 +451,7 @@ export function createNewRoomState(
         agencyFa: 'رویترز جهانی / شورای امنیت سازمان ملل',
         category: 'WORLD_EVENT',
         breaking: true,
-        headlineFa: `آغاز کارزار جهانی «مدار قدرت» نسخه ۷.۰ (${
+        headlineFa: `آغاز کارزار جهانی «مدار قدرت» نسخه ۷.۱.۱ (${
           settings.difficulty === 'EXTREME'
             ? 'درجه سختی فوق‌سنگین'
             : settings.difficulty === 'HARD'

@@ -113,7 +113,7 @@ export const LandingScreen: React.FC<LandingScreenProps> = ({
               <div className="text-right">
                 <div className="text-[11px] font-bold text-cyan-300 flex items-center gap-1.5">
                   <Radio className="w-3.5 h-3.5 animate-pulse text-emerald-400" />
-                  نسخه ۷.۰ • موتور استراتژیک پیشرفته
+                  نسخه ۷.۱.۱ • موتور استراتژیک پیشرفته
                 </div>
                 <div className="text-xs font-extrabold text-amber-300">
                   فرماندهی استراتژیک جهان · سازمان ملل · جنگ فضایی · اقتصاد هوشمند
@@ -521,7 +521,7 @@ export const LandingScreen: React.FC<LandingScreenProps> = ({
       </div>
 
       <footer className="text-center text-xs text-slate-500 mt-6">
-        نسخه ۴.۰ فرماندهی کل • ۱۹۵ کشور واقعی جهان • ذخیره کامل، توقف موقت و دیپلماسی پویا
+        نسخه ۷.۱.۱ مدار قدرت • فرماندهی کل ۱۹۵ کشور جهان • ذخیره کامل، توقف موقت و دیپلماسی پویا
       </footer>
     </div>
   );

@@ -276,7 +276,7 @@ export function createAppServer() {
   }
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, version: '7.1.0', uptime: process.uptime(), activeRooms: Array.from(store.values()).length });
+    res.json({ ok: true, version: '7.1.1', uptime: process.uptime(), activeRooms: Array.from(store.values()).length });
   });
 
   io.on('connection', (socket: Socket) => {
@@ -1711,6 +1711,6 @@ if (isDirectRun) {
   const PORT = Number(process.env.PORT) || 3001;
   const { httpServer } = createAppServer();
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`🛰️ مدار قدرت ۷.۰ (Strategic Global Command) online on http://localhost:${PORT}`);
+    console.log(`🛰️ مدار قدرت ۷.۱.۱ (Strategic Global Command) online on http://localhost:${PORT}`);
   });
 }
