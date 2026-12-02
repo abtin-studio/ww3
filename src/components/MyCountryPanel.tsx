@@ -183,7 +183,7 @@ export const MyCountryPanel: React.FC<MyCountryPanelProps> = ({
     return w.category === weaponFilter;
   });
 
-  const spaceDoctrineCost = getUpgradeNextCost(me, 'SPACE_ORBITAL', room.settings.difficulty);
+  const spaceDoctrineCost = getUpgradeNextCost(me, 'SPACE_ORBITAL', room.settings.difficulty, room.coalitions);
 
   return (
     <div className="space-y-3.5 animate-panel-in">
@@ -802,7 +802,7 @@ export const MyCountryPanel: React.FC<MyCountryPanelProps> = ({
                 فرماندهی فضایی و شبکه ۴ منظومه مداری ({totalSats}/12 ماهواره فعال)
               </div>
               <p className="text-xs text-slate-300">
-                دکترین فرماندهی فضایی فعلی شما: <strong className="text-sky-300">سطح {me.upgrades.SPACE_ORBITAL || 0}/10</strong> (سطح ۳ منظومه‌های Lv.2 و سطح ۶ منظومه‌های Lv.3 را باز می‌کند)
+                دکترین فرماندهی فضایی فعلی شما: <strong className="text-sky-300">سطح {me.upgrades.SPACE_ORBITAL || 0}/10</strong> (سطح ۲ منظومه‌های Lv.2 و سطح ۵ منظومه‌های Lv.3 را باز می‌کند)
               </p>
             </div>
             {(me.upgrades.SPACE_ORBITAL || 0) < 10 && (
@@ -969,7 +969,7 @@ export const MyCountryPanel: React.FC<MyCountryPanelProps> = ({
                 const spec = UPGRADE_TRACKS[track];
                 const lv = me.upgrades[track] || 0;
                 const maxed = lv >= spec.maxLevel;
-                const cost = getUpgradeNextCost(me, track, room.settings.difficulty);
+                const cost = getUpgradeNextCost(me, track, room.settings.difficulty, room.coalitions);
                 const usedSlot = me.upgradesUsedThisRound >= maxUps;
 
                 return (

@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { GameRoomState } from '../shared/types.js';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.resolve(process.cwd(), 'data');
 const STORE_FILE = path.join(DATA_DIR, 'lobbies.json');
 const SAVES_DIR = path.join(DATA_DIR, 'saves');
 
@@ -20,6 +22,7 @@ export class RoomStore {
       const raw = fs.readFileSync(STORE_FILE, 'utf-8');
       const parsed = JSON.parse(raw) as Record<string, GameRoomState>;
       const cutoff = Date.now() - 1000 * 60 * 60 * 96;
+      const now = Date.now();
       for (const [code, room] of Object.entries(parsed)) {
         if (
           room.schemaVersion === 6 &&
@@ -29,6 +32,13 @@ export class RoomStore {
         ) {
           for (const p of room.players) p.connected = false;
           for (const c of Object.values(room.countries)) c.isOnline = false;
+          // [HOST-01] Never let a restored room skip rounds automatically while players are offline
+          if ((room.phase === 'PLANNING' || room.phase === 'RADAR_ALERT') && room.phaseEndsAt) {
+            room.pausedRemainingMs = Math.max(15_000, room.phaseEndsAt - now);
+            room.phaseEndsAt = null;
+            room.isPaused = true;
+            room.pausedAt = now;
+          }
           this.rooms.set(code, room);
         }
       }

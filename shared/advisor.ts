@@ -26,6 +26,14 @@ import {
   WorldMarket,
 } from './types.js';
 
+export const MAX_SMART_ECON_PER_ROUND = 2;
+export const MINOR_BASE_GDP_SHARE = 0.042;
+export const MINOR_GOVERNANCE_SPECS = {
+  DEVELOP_TERRITORY: { costB: 24, maxLevel: 2, gdpBoostPerLevelPct: 35 },
+  FORTIFY_GARRISON: { costB: 18, garrisonBonus: 45, stabilityBonus: 12 },
+  GRANT_AUTONOMY: { costB: 0, stabilityBonus: 18, approvalBonus: 4 },
+} as const;
+
 export interface MilitarySummary {
   attackScore: number;
   defenseScore: number;
@@ -86,7 +94,10 @@ export function getSpaceBenefitsSummary(country: CountryState): {
   };
 }
 
-export function computeCountryMilitary(country: CountryState): MilitarySummary {
+export function computeCountryMilitary(
+  country: CountryState,
+  coalitions?: Record<string, Coalition>
+): MilitarySummary {
   let rawAttack = 0;
   let rawDefense = 0;
   const gnssLv = getConstellationLevel(country, 'GNSS_NAVI');
@@ -198,8 +209,12 @@ export function computeCountryMilitary(country: CountryState): MilitarySummary {
     fuelReadiness *
     devastationPenalty;
 
+  const coal = country.coalitionId ? coalitions?.[country.coalitionId] : null;
+  const coalDefMult = coal?.doctrine === 'DEFENSE_NATO' ? 1.15 : 1;
+  const coalInterceptBonus = coal?.doctrine === 'DEFENSE_NATO' ? 10 : 0;
+
   const attackScore = Math.max(10, Math.round(rawAttack * atkMult));
-  const defenseScore = Math.max(10, Math.round(rawDefense * defMult));
+  const defenseScore = Math.max(10, Math.round(rawDefense * defMult * coalDefMult));
   airPower = Math.round(airPower * cmdFactor * fuelReadiness * policyAtkMult);
   missileDronePower = Math.round(missileDronePower * cmdFactor * policyAtkMult);
   navalPower = Math.round(navalPower * (1 + country.upgrades.NAVAL_POWER * 0.08) * fuelReadiness * policyAtkMult);
@@ -222,7 +237,7 @@ export function computeCountryMilitary(country: CountryState): MilitarySummary {
   if (country.alertPosture === 'SCRAMBLE_FIGHTERS') postureBonus = 14 + Math.min(12, fighterCount * 2.5);
 
   const rawIntercept =
-    (14 + interceptBonus * 0.66 + postureBonus + country.commanderBuff * 0.35) *
+    (14 + interceptBonus * 0.66 + postureBonus + country.commanderBuff * 0.35 + coalInterceptBonus) *
     radarFactor *
     gridRadarFactor;
   const interceptRate = Math.min(94, Math.max(8, Math.round(rawIntercept)));
@@ -713,11 +728,15 @@ export function evaluateMilitaryOpDetails(
   opType: MilitaryOpType,
   currentRound = 1,
   minorNations: Record<string, MinorNationState> = {},
-  countries?: Record<CountryId, CountryState>
+  countries?: Record<CountryId, CountryState>,
+  coalitions?: Record<string, Coalition>
 ): OpChanceBreakdown {
-  const atk = computeCountryMilitary(attacker);
-  const def = computeCountryMilitary(defender);
+  const atk = computeCountryMilitary(attacker, coalitions);
+  const def = computeCountryMilitary(defender, coalitions);
   const factorsFa: string[] = [];
+  if (defender.coalitionId && coalitions?.[defender.coalitionId]?.doctrine === 'DEFENSE_NATO') {
+    factorsFa.push('+۱۵٪ سپر دفاع جمعی و +۱۰٪ رهگیری ائتلاف دفاعی هدف');
+  }
 
   const gnssLv = getConstellationLevel(attacker, 'GNSS_NAVI');
   const reconSatLv = getConstellationLevel(attacker, 'RECON_OPTICAL');
@@ -970,9 +989,19 @@ export function estimateMilitarySuccessPct(
   defender: CountryState,
   opType: MilitaryOpType,
   currentRound = 1,
-  minorNations: Record<string, MinorNationState> = {}
+  minorNations: Record<string, MinorNationState> = {},
+  countries?: Record<CountryId, CountryState>,
+  coalitions?: Record<string, Coalition>
 ): number {
-  return evaluateMilitaryOpDetails(attacker, defender, opType, currentRound, minorNations).winPct;
+  return evaluateMilitaryOpDetails(
+    attacker,
+    defender,
+    opType,
+    currentRound,
+    minorNations,
+    countries,
+    coalitions
+  ).winPct;
 }
 
 export function evaluateCovertOpDetails(
@@ -1589,7 +1618,7 @@ export function getSmartCabinetAdvice(room: GameRoomState, countryId: CountryId)
     c.upgradesUsedThisRound < maxUps &&
     c.upgrades.ECONOMIC_SOVEREIGNTY < UPGRADE_TRACKS.ECONOMIC_SOVEREIGNTY.maxLevel
   ) {
-    const cost = getUpgradeNextCost(c, 'ECONOMIC_SOVEREIGNTY', room.settings.difficulty);
+    const cost = getUpgradeNextCost(c, 'ECONOMIC_SOVEREIGNTY', room.settings.difficulty, room.coalitions);
     if (c.treasuryB >= cost) {
       suggestions.push({
         id: 'adv-econ-sov',
@@ -1608,7 +1637,7 @@ export function getSmartCabinetAdvice(room: GameRoomState, countryId: CountryId)
     c.upgradesUsedThisRound < maxUps &&
     c.upgrades.INDUSTRY < UPGRADE_TRACKS.INDUSTRY.maxLevel
   ) {
-    const cost = getUpgradeNextCost(c, 'INDUSTRY', room.settings.difficulty);
+    const cost = getUpgradeNextCost(c, 'INDUSTRY', room.settings.difficulty, room.coalitions);
     if (c.treasuryB >= cost) {
       suggestions.push({
         id: 'adv-industry',

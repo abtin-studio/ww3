@@ -1,6 +1,6 @@
 import React from 'react';
 import { X, Flag, Swords, Eye, Handshake, Shield, Building2, Flame } from 'lucide-react';
-import { evaluateMinorOpDetails } from '../../shared/advisor';
+import { evaluateMinorOpDetails, MINOR_BASE_GDP_SHARE, MINOR_GOVERNANCE_SPECS } from '../../shared/advisor';
 import { CountryId, GameRoomState, MinorGovernanceAction, MinorNationOpType } from '../../shared/types';
 import { sound } from '../utils/sound';
 import { CountryFlag } from './CountryFlag';
@@ -47,7 +47,11 @@ export const MinorNationDrawer: React.FC<MinorNationDrawerProps> = ({
     : { winPct: 0, canExecute: false, errorFa: null, expectedProgressPct: 0 };
 
   const pactCostB = Math.max(18, Math.round(minor.gdpB * 0.095));
-  const monthlyGdpGainB = Math.round(minor.gdpB * 0.048);
+  const devLv = minor.developmentLevel || 0;
+  const monthlyGdpGainB = Math.round(minor.gdpB * MINOR_BASE_GDP_SHARE * (1 + devLv * 0.35));
+  const devSpec = MINOR_GOVERNANCE_SPECS.DEVELOP_TERRITORY;
+  const fortSpec = MINOR_GOVERNANCE_SPECS.FORTIFY_GARRISON;
+  const maxDevReached = devLv >= devSpec.maxLevel;
 
   return (
     <div
@@ -157,22 +161,22 @@ export const MinorNationDrawer: React.FC<MinorNationDrawerProps> = ({
                         <div className="space-y-1">
                           <div className="font-black text-sm sm:text-base text-white flex items-center gap-1.5">
                             <Building2 className="w-4 h-4 text-emerald-400" />
-                            توسعه اقتصادی و عمرانی استان
+                            توسعه اقتصادی و عمرانی استان (سطح {devLv}/{devSpec.maxLevel})
                           </div>
                           <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                            سرمایه‌گذاری زیرساختی در «{minor.nameFa}»: افزایش درآمد ماهانه قلمرو و +۳ رضایت عمومی.
+                            سرمایه‌گذاری زیرساختی در «{minor.nameFa}»: +۳۵٪ درآمد استان، +۱۵ ثبات و +۳٪ رضایت عمومی.
                           </p>
                         </div>
                         <button
                           type="button"
-                          disabled={me.treasuryB < 12}
+                          disabled={maxDevReached || me.treasuryB < devSpec.costB}
                           onClick={() => {
                             sound.playLevelUp();
                             onMinorGovernance(minor.id, 'DEVELOP_TERRITORY');
                           }}
                           className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm shrink-0 disabled:opacity-40"
                         >
-                          توسعه ($12B)
+                          {maxDevReached ? `حداکثر سطح (${devLv}/${devSpec.maxLevel})` : `توسعه ($${devSpec.costB}B)`}
                         </button>
                       </div>
 
@@ -183,19 +187,19 @@ export const MinorNationDrawer: React.FC<MinorNationDrawerProps> = ({
                             تقویت پادگان و پدافند مرزی
                           </div>
                           <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                            تقویت پدافند بومی (+۱۸ قدرت پادگان) و خنثی‌سازی شورش‌های احتمالی رقبا.
+                            تقویت پدافند بومی (+۴۵ قدرت پادگان و +۱۲ ثبات) و خنثی‌سازی شورش‌های احتمالی رقبا.
                           </p>
                         </div>
                         <button
                           type="button"
-                          disabled={me.treasuryB < 10}
+                          disabled={me.treasuryB < fortSpec.costB}
                           onClick={() => {
                             sound.playOrderConfirm();
                             onMinorGovernance(minor.id, 'FORTIFY_GARRISON');
                           }}
                           className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs sm:text-sm shrink-0 disabled:opacity-40"
                         >
-                          تحکیم پادگان ($10B)
+                          تحکیم پادگان (${fortSpec.costB}B)
                         </button>
                       </div>
 
@@ -206,7 +210,7 @@ export const MinorNationDrawer: React.FC<MinorNationDrawerProps> = ({
                             اعطای خودمختاری و تبدیل به هم‌پیمان
                           </div>
                           <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                            کاهش تنش بین‌المللی (+۲۵ امتیاز سازمان ملل و +۶ رضایت) ضمن حفظ پایگاه نظامی و هم‌سویی دائمی.
+                            +۱۸ ثبات، حذف جریمه بیش‌گسترش و +۴٪ رضایت ضمن حفظ پایگاه نظامی و هم‌سویی دائمی.
                           </p>
                         </div>
                         <button
@@ -237,7 +241,7 @@ export const MinorNationDrawer: React.FC<MinorNationDrawerProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <button
                         type="button"
-                        disabled={me.treasuryB < 12}
+                        disabled={maxDevReached || me.treasuryB < devSpec.costB}
                         onClick={() => {
                           sound.playLevelUp();
                           onMinorGovernance(minor.id, 'DEVELOP_TERRITORY');
@@ -245,14 +249,17 @@ export const MinorNationDrawer: React.FC<MinorNationDrawerProps> = ({
                         className="p-3.5 rounded-2xl bg-emerald-950/25 hover:bg-emerald-900/35 border border-emerald-500/40 text-right space-y-1 disabled:opacity-40 transition"
                       >
                         <div className="font-black text-sm text-emerald-300 flex items-center gap-1.5">
-                          <Building2 className="w-4 h-4" /> سرمایه‌گذاری توسعه ($12B)
+                          <Building2 className="w-4 h-4" />{' '}
+                          {maxDevReached
+                            ? `حداکثر توسعه (${devLv}/${devSpec.maxLevel})`
+                            : `سرمایه‌گذاری توسعه ($${devSpec.costB}B • سطح ${devLv}/${devSpec.maxLevel})`}
                         </div>
-                        <div className="text-xs text-slate-300">افزایش درآمد و تولید منابع ماهانه متحد</div>
+                        <div className="text-xs text-slate-300">+۳۵٪ درآمد استان، +۱۵ ثبات و +۳٪ رضایت</div>
                       </button>
 
                       <button
                         type="button"
-                        disabled={me.treasuryB < 10}
+                        disabled={me.treasuryB < fortSpec.costB}
                         onClick={() => {
                           sound.playOrderConfirm();
                           onMinorGovernance(minor.id, 'FORTIFY_GARRISON');
@@ -260,9 +267,9 @@ export const MinorNationDrawer: React.FC<MinorNationDrawerProps> = ({
                         className="p-3.5 rounded-2xl bg-cyan-950/25 hover:bg-cyan-900/35 border border-cyan-500/40 text-right space-y-1 disabled:opacity-40 transition"
                       >
                         <div className="font-black text-sm text-cyan-300 flex items-center gap-1.5">
-                          <Shield className="w-4 h-4" /> تقویت پادگان متحد ($10B)
+                          <Shield className="w-4 h-4" /> تقویت پادگان متحد (${fortSpec.costB}B)
                         </div>
-                        <div className="text-xs text-slate-300">+۱۸ قدرت دفاعی برای حفاظت در برابر رقبا</div>
+                        <div className="text-xs text-slate-300">+۴۵ قدرت پادگان و +۱۲ ثبات در برابر رقبا</div>
                       </button>
                     </div>
                   )}

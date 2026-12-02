@@ -590,6 +590,8 @@ export interface CountryState {
   airspaceOpenTo: CountryId[];
   airspaceClosedTo: CountryId[];
   lastAttackedBy: CountryId | null;
+  diplomaticMemory?: DiplomaticMemoryEntry[];
+  chatRelDeltaByRound?: Partial<Record<CountryId, number>>;
 
   // Round Tactical State
   alertPosture: AlertPosture;
@@ -708,8 +710,16 @@ export interface UNResolution {
   status: 'ACTIVE' | 'PASSED' | 'FAILED' | 'VETOED';
 }
 
+export interface DiplomaticMemoryEntry {
+  round: number;
+  withCountry: CountryId;
+  summaryFa: string;
+  tone: 'HOSTILE' | 'COOPERATIVE';
+}
+
 export interface LobbyPlayer {
   id: string;
+  sessionSecret?: string;
   name: string;
   isHost: boolean;
   isGM: boolean;

@@ -25,19 +25,19 @@ export type ChatTargetSelection = CountryId | 'GLOBAL' | 'COALITION';
 const COALITION_DOCTRINE_LABELS: Record<CoalitionDoctrine, { titleFa: string; descFa: string }> = {
   DEFENSE_NATO: {
     titleFa: '🛡️ پیمان دفاع جمعی (سپر نظامی)',
-    descFa: '+۲۰٪ دفاع مشترک، کمک خودکار در دفاع و بازدارندگی اتمی/موشکی',
+    descFa: '+۱۵٪ قدرت دفاعی مشترک و +۱۰٪ رهگیری پدافندی اعضا',
   },
   ECONOMIC_BLOC: {
     titleFa: '💹 بلوک بازار مشترک (رشد اقتصادی)',
-    descFa: '+$۱۶B درآمد تجاری ماهانه و کاهش هزینه زیرساخت اعضا',
+    descFa: '+$۱۲B درآمد تجاری ماهانه و ۲۰٪ سپر مقاومت تحریمی',
   },
   ENERGY_CARTEL: {
     titleFa: '🛢️ کارتل انرژی و اوپک‌پلاس',
-    descFa: '+۱۸٪ درآمد صادرات نفت/گاز و نفوذ بیشتر بر قیمت نفت جهانی',
+    descFa: '+۲۰٪ درآمد صادرات نفت/گاز برای اعضای صادرکننده',
   },
   TECH_SECURITY: {
     titleFa: '🛰️ اتحاد فناوری، فضا و اطلاعات',
-    descFa: 'تبادل اطلاعات راداری و تخفیف چشمگیر ارتقای دکترین و فضا',
+    descFa: '۱۰٪ تخفیف هزینه ارتقای تمام دکترین‌های ملی و فضایی',
   },
 };
 
@@ -51,6 +51,7 @@ interface DiplomacyChatPanelProps {
   unreadChatCount?: number;
   unreadUnCount?: number;
   unreadPactsCount?: number;
+  aiTypingCountries?: CountryId[];
   onSendChat: (
     channel: 'GLOBAL' | 'COALITION' | 'DIRECT' | 'GM_WHISPER',
     text: string,
@@ -83,6 +84,7 @@ export const DiplomacyChatPanel: React.FC<DiplomacyChatPanelProps> = ({
   unreadChatCount = 0,
   unreadUnCount = 0,
   unreadPactsCount = 0,
+  aiTypingCountries = [],
   onSendChat,
   onRespondTrade,
   onRespondRequest,
@@ -138,8 +140,19 @@ export const DiplomacyChatPanel: React.FC<DiplomacyChatPanelProps> = ({
     (c) => c.id !== myCountryId && !c.isEliminated && !myCoalition?.members.includes(c.id)
   );
 
+  useEffect(() => {
+    if (invitableCountries.length > 0 && !invitableCountries.some((c) => c.id === inviteTargetId)) {
+      setInviteTargetId(invitableCountries[0].id);
+    }
+  }, [invitableCountries, inviteTargetId]);
+
   const filteredMessages = room.messages.filter((m) => {
-    if (activeChatTarget === 'GLOBAL') return m.channel === 'GLOBAL';
+    if (activeChatTarget === 'GLOBAL') {
+      return (
+        m.channel === 'GLOBAL' ||
+        (m.channel === 'GM_WHISPER' && (isGM || m.toCountry === myCountryId))
+      );
+    }
     if (activeChatTarget === 'COALITION') {
       return m.channel === 'COALITION' && m.coalitionId === myCoalition?.id;
     }
@@ -149,9 +162,9 @@ export const DiplomacyChatPanel: React.FC<DiplomacyChatPanelProps> = ({
     return (
       m.channel !== 'GLOBAL' &&
       m.channel !== 'COALITION' &&
+      m.channel !== 'GM_WHISPER' &&
       ((m.fromCountry === myCountryId && m.toCountry === activeChatTarget) ||
-        (m.fromCountry === activeChatTarget && m.toCountry === myCountryId) ||
-        (m.channel === 'GM_WHISPER' && m.toCountry === myCountryId))
+        (m.fromCountry === activeChatTarget && m.toCountry === myCountryId))
     );
   });
 
@@ -1024,6 +1037,21 @@ export const DiplomacyChatPanel: React.FC<DiplomacyChatPanelProps> = ({
               })
             )}
           </div>
+
+          {activeChatTarget !== 'GLOBAL' &&
+            activeChatTarget !== 'COALITION' &&
+            aiTypingCountries.includes(activeChatTarget) && (
+              <div className="px-3 py-1.5 border-t border-cyan-500/20 bg-cyan-950/25 flex items-center gap-2 text-[11px] text-cyan-300">
+                <span className="inline-flex gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-bounce" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-bounce [animation-delay:150ms]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-bounce [animation-delay:300ms]" />
+                </span>
+                <span>
+                  در حال تنظیم پاسخ دیپلماتیک از وزارت خارجه {room.countries[activeChatTarget]?.nameFa || ''}...
+                </span>
+              </div>
+            )}
 
           <div className="px-2.5 py-1.5 border-t border-slate-800/80 bg-[#060c18] flex gap-1.5 overflow-x-auto text-[10px]">
             {QUICK_CABLES.map((cbl, idx) => (

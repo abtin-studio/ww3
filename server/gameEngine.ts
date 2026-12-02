@@ -18,6 +18,8 @@ import {
   getMaxUpgradesPerRound,
   getTotalConstellationSatellites,
   getUpgradeNextCost,
+  MAX_SMART_ECON_PER_ROUND,
+  MINOR_GOVERNANCE_SPECS,
   recomputeGlobalOilEquilibrium,
 } from '../shared/advisor.js';
 import {
@@ -85,6 +87,28 @@ import {
   runLivingWorldAITurn,
   seedInitialAIStancesOnResolution,
 } from './aiNations.js';
+import { emitProactiveAIDiplomaticCables } from './aiDiplomatLLM.js';
+
+const preClashStateMap = new Map<string, Partial<Record<CountryId, { approval: number; dev: number }>>>();
+
+export function recordDiplomaticMemory(
+  room: GameRoomState,
+  countryId: CountryId,
+  withCountry: CountryId,
+  summaryFa: string,
+  tone: 'HOSTILE' | 'COOPERATIVE'
+): void {
+  const c = room.countries[countryId];
+  if (!c || countryId === withCountry) return;
+  if (!c.diplomaticMemory) c.diplomaticMemory = [];
+  c.diplomaticMemory.unshift({
+    round: room.round,
+    withCountry,
+    summaryFa,
+    tone,
+  });
+  if (c.diplomaticMemory.length > 14) c.diplomaticMemory.length = 14;
+}
 
 function pushPendingReplay(room: GameRoomState, ev: CinematicReplayEvent): void {
   const holder = room as GameRoomState & { _queuedReplays?: CinematicReplayEvent[] };
@@ -1066,6 +1090,7 @@ export function instantRespondFlashpoint(
   const fp = room.activeFlashpoint;
   if (!c || c.isEliminated || !fp) return { ok: false, errorFa: 'بحران جهانی فعالی وجود ندارد.' };
   if (room.isPaused) return { ok: false, errorFa: 'بازی متوقف شده است.' };
+  if (room.phase !== 'PLANNING') return { ok: false, errorFa: 'تصمیم‌گیری رویداد فقط در فاز برنامه‌ریزی مجاز است.' };
   if (fp.chosenBy[countryId]) return { ok: false, errorFa: 'واکنش کشور شما به این رویداد قبلاً ثبت شده است.' };
 
   const opt = fp.options.find((o) => o.id === choice);
@@ -1218,6 +1243,7 @@ export function instantEmergencyAction(
   const c = room.countries[countryId];
   if (!c || c.isEliminated) return { ok: false, errorFa: 'کشور غیرفعال است.' };
   if (room.isPaused) return { ok: false, errorFa: 'بازی متوقف شده است.' };
+  if (room.phase !== 'PLANNING') return { ok: false, errorFa: 'بازسازی اضطراری فقط در فاز برنامه‌ریزی مجاز است.' };
   const cost = getEmergencyActionCost(c, kind);
   if (c.treasuryB < cost) {
     return { ok: false, errorFa: `بودجه کافی برای عملیات بازسازی اضطراری نیست ($${cost}B لازم است).` };
@@ -1289,8 +1315,11 @@ export function executeSmartEconomicAction(
   if (room.isPaused) return { ok: false, errorFa: 'بازی متوقف شده است.' };
   const c = room.countries[countryId];
   if (!c || c.isEliminated) return { ok: false, errorFa: 'کشور غیرفعال است.' };
-  if ((c.smartEconUsedThisRound || 0) >= 1) {
-    return { ok: false, errorFa: 'سقف عملیات ویژه اقتصادی این ماه (۱/۱) تکمیل شده است.' };
+  if ((c.smartEconUsedThisRound || 0) >= MAX_SMART_ECON_PER_ROUND) {
+    return {
+      ok: false,
+      errorFa: `سقف عملیات ویژه اقتصادی این ماه (${MAX_SMART_ECON_PER_ROUND}/${MAX_SMART_ECON_PER_ROUND}) تکمیل شده است.`,
+    };
   }
 
   if (kind === 'TRADE_CORRIDOR') {
@@ -1346,6 +1375,7 @@ export function instantProduceWeapon(
   const spec = WEAPONS_CATALOG[weaponId];
   if (!c || c.isEliminated || !spec) return { ok: false, errorFa: 'تسلیحات نامعتبر است.' };
   if (room.isPaused) return { ok: false, errorFa: 'بازی متوقف شده است.' };
+  if (room.phase !== 'PLANNING') return { ok: false, errorFa: 'تولید تسلیحات فقط در فاز برنامه‌ریزی مجاز است.' };
 
   const count = clamp(qty, 1, 5);
   const access = getIndigenousOrAllyWeaponCost(c, weaponId, room.settings.difficulty);
@@ -1391,6 +1421,7 @@ export function instantSellWeapon(
   const spec = WEAPONS_CATALOG[weaponId];
   if (!c || c.isEliminated || !spec) return { ok: false, errorFa: 'سامانه تسلیحاتی نامعتبر است.' };
   if (room.isPaused) return { ok: false, errorFa: 'بازی متوقف شده است.' };
+  if (room.phase !== 'PLANNING') return { ok: false, errorFa: 'فروش تسلیحات فقط در فاز برنامه‌ریزی مجاز است.' };
 
   const count = clamp(qty, 1, 5);
   if ((c.weapons[weaponId] || 0) < count) {
@@ -1420,6 +1451,7 @@ export function instantSpotTrade(
   const c = room.countries[countryId];
   if (!c || c.isEliminated) return { ok: false, errorFa: 'کشور غیرفعال است.' };
   if (room.isPaused) return { ok: false, errorFa: 'بازی متوقف شده است.' };
+  if (room.phase !== 'PLANNING') return { ok: false, errorFa: 'معاملات بورس فقط در فاز برنامه‌ریزی مجاز است.' };
   const spot = getGlobalSpotPrices(room.market);
   const sanctionDiscount = c.sanctionedBy.length > 0 ? 0.88 : 1;
 
@@ -1502,6 +1534,7 @@ export function instantSetChokepoint(
   status: ChokepointStatus
 ): { ok: boolean; errorFa?: string; messageFa?: string } {
   if (room.isPaused) return { ok: false, errorFa: 'بازی متوقف شده است.' };
+  if (room.phase !== 'PLANNING') return { ok: false, errorFa: 'تغییر وضعیت تنگه فقط در فاز برنامه‌ریزی مجاز است.' };
   const cp = Object.values(room.chokepoints).find((x) => x.controller === countryId);
   if (!cp) return { ok: false, errorFa: 'کشور شما کنترل تنگه استراتژیک ندارد.' };
   if (cp.lockedUntilRound && room.round <= cp.lockedUntilRound) {
@@ -1609,10 +1642,15 @@ export function executeMinorGovernanceAction(
   }
 
   if (action === 'DEVELOP_TERRITORY') {
+    const devSpec = MINOR_GOVERNANCE_SPECS.DEVELOP_TERRITORY;
     const devLv = minor.developmentLevel || 0;
-    if (devLv >= 2) return { ok: false, errorFa: 'این سرزمین به حداکثر سطح توسعه اقتصادی (۲/۲) رسیده است.' };
-    if (actor.treasuryB < 24) return { ok: false, errorFa: 'توسعه سرزمین نیازمند $24B سرمایه‌گذاری است.' };
-    actor.treasuryB -= 24;
+    if (devLv >= devSpec.maxLevel) {
+      return { ok: false, errorFa: `این سرزمین به حداکثر سطح توسعه اقتصادی (${devSpec.maxLevel}/${devSpec.maxLevel}) رسیده است.` };
+    }
+    if (actor.treasuryB < devSpec.costB) {
+      return { ok: false, errorFa: `توسعه سرزمین نیازمند $${devSpec.costB}B سرمایه‌گذاری است.` };
+    }
+    actor.treasuryB -= devSpec.costB;
     minor.developmentLevel = devLv + 1;
     minor.gdpB = Math.round(minor.gdpB * 1.22);
     minor.oilBonus = Math.round(minor.oilBonus * 1.25 + (minor.oilBonus > 0 ? 2 : 0));
@@ -1621,15 +1659,18 @@ export function executeMinorGovernanceAction(
     updateRankingsAndDefcon(room);
     return {
       ok: true,
-      messageFa: `🏗️ سرمایه‌گذاری در «${minor.nameFa}» انجام شد (توسعه سطح ${minor.developmentLevel}/2 — درآمد و منابع +۳۵٪ افزایش یافت)!`,
+      messageFa: `🏗️ سرمایه‌گذاری در «${minor.nameFa}» انجام شد (توسعه سطح ${minor.developmentLevel}/${devSpec.maxLevel} — درآمد و منابع +${devSpec.gdpBoostPerLevelPct}٪ افزایش یافت)!`,
     };
   }
 
   if (action === 'FORTIFY_GARRISON') {
-    if (actor.treasuryB < 18) return { ok: false, errorFa: 'تقویت پادگان مرزی نیازمند $18B بودجه است.' };
-    actor.treasuryB -= 18;
-    minor.garrisonPower += 45;
-    minor.stability = clamp(minor.stability + 12, 0, 100);
+    const fortSpec = MINOR_GOVERNANCE_SPECS.FORTIFY_GARRISON;
+    if (actor.treasuryB < fortSpec.costB) {
+      return { ok: false, errorFa: `تقویت پادگان مرزی نیازمند $${fortSpec.costB}B بودجه است.` };
+    }
+    actor.treasuryB -= fortSpec.costB;
+    minor.garrisonPower += fortSpec.garrisonBonus;
+    minor.stability = clamp(minor.stability + fortSpec.stabilityBonus, 0, 100);
     refreshSecretMissions(room);
     updateRankingsAndDefcon(room);
     return {
@@ -1640,17 +1681,18 @@ export function executeMinorGovernanceAction(
 
   // GRANT_AUTONOMY
   if (!isOwner) return { ok: false, errorFa: 'فقط مناطق ضمیمه‌شده قابل تبدیل به دولت هم‌پیمان خودمختار هستند.' };
+  const autoSpec = MINOR_GOVERNANCE_SPECS.GRANT_AUTONOMY;
   minor.conqueredBy = null;
   minor.occupierId = null;
   minor.occupationPct = 0;
   minor.alignedWith = actor.id;
-  minor.stability = clamp(minor.stability + 18, 0, 100);
-  actor.approval = clamp(actor.approval + 4, 0, 100);
+  minor.stability = clamp(minor.stability + autoSpec.stabilityBonus, 0, 100);
+  actor.approval = clamp(actor.approval + autoSpec.approvalBonus, 0, 100);
   refreshSecretMissions(room);
   updateRankingsAndDefcon(room);
   return {
     ok: true,
-    messageFa: `🕊️ به «${minor.nameFa}» خودمختاری هم‌پیمان اعطا شد (حذف جریمه بیش‌گسترش + ۴٪ رضایت مردم)!`,
+    messageFa: `🕊️ به «${minor.nameFa}» خودمختاری هم‌پیمان اعطا شد (حذف جریمه بیش‌گسترش + ${autoSpec.approvalBonus}٪ رضایت مردم)!`,
   };
 }
 
@@ -1660,6 +1702,7 @@ export function instantMinorDiplomacyPact(
   minorId: string
 ): { ok: boolean; errorFa?: string; messageFa?: string } {
   if (room.isPaused) return { ok: false, errorFa: 'بازی متوقف شده است.' };
+  if (room.phase !== 'PLANNING') return { ok: false, errorFa: 'پیمان با کشورهای مستقل فقط در فاز برنامه‌ریزی مجاز است.' };
   const actor = room.countries[countryId];
   const minor = room.minorNations[minorId];
   if (!actor || actor.isEliminated || !minor) {
@@ -1845,7 +1888,8 @@ function buildStrategicRequestSummaryFa(
   to: CountryState,
   kind: StrategicRequestKind,
   thirdCountry?: CountryId,
-  chokepointId?: ChokepointId
+  chokepointId?: ChokepointId,
+  oilDirection?: 'CUT' | 'BOOST'
 ): string {
   const thirdName = thirdCountry ? room.countries[thirdCountry]?.nameFa || thirdCountry : '';
   const cpName = chokepointId ? room.chokepoints[chokepointId]?.nameFa || chokepointId : '';
@@ -1869,7 +1913,9 @@ function buildStrategicRequestSummaryFa(
     case 'ECONOMIC_AID':
       return `ارسال بسته کمک اضطراری مالی و انرژی از سوی ${to.nameFa} به ${from.nameFa}`;
     case 'OIL_PRODUCTION_PACT':
-      return `توافق ۳ ماهه سهمیه تولید نفت اوپک میان ${from.nameFa} و ${to.nameFa}`;
+      return oilDirection === 'BOOST'
+        ? `توافق اوپک‌پلاس برای افزایش عرضه و کاهش قیمت نفت (-$14) میان ${from.nameFa} و ${to.nameFa}`
+        : `توافق اوپک‌پلاس برای کاهش تولید و تقویت قیمت نفت (+$18) میان ${from.nameFa} و ${to.nameFa}`;
     case 'INTELLIGENCE_SHARING':
       return `توافق تبادل پرونده‌های محرمانه اطلاعاتی میان ${from.nameFa} و ${to.nameFa}`;
     case 'MILITARY_TRANSIT_RIGHTS':
@@ -1978,10 +2024,26 @@ export function executeAcceptedStrategicRequest(
       if (thirdC && !thirdC.isEliminated) {
         adjustRelation(toC, thirdC, -25);
         const opPick: MilitaryOpType =
-          evaluateMilitaryOpDetails(toC, thirdC, 'MISSILE_DRONE_STRIKE', room.round, room.minorNations).canExecute
+          evaluateMilitaryOpDetails(
+            toC,
+            thirdC,
+            'MISSILE_DRONE_STRIKE',
+            room.round,
+            room.minorNations,
+            room.countries,
+            room.coalitions
+          ).canExecute
             ? 'MISSILE_DRONE_STRIKE'
             : 'AIR_SORTIE';
-        const det = evaluateMilitaryOpDetails(toC, thirdC, opPick, room.round, room.minorNations);
+        const det = evaluateMilitaryOpDetails(
+          toC,
+          thirdC,
+          opPick,
+          room.round,
+          room.minorNations,
+          room.countries,
+          room.coalitions
+        );
         toC.orders.push({
           id: uid('joint-mil'),
           actor: toC.id,
@@ -2136,6 +2198,7 @@ export function proposeStrategicRequest(
     offeredCashB?: number;
     thirdCountry?: CountryId;
     chokepointId?: ChokepointId;
+    oilDirection?: 'CUT' | 'BOOST';
   }
 ): { ok: boolean; status?: 'ACCEPTED' | 'REJECTED' | 'PENDING'; messageFa?: string; errorFa?: string } {
   if (room.isPaused) return { ok: false, errorFa: 'بازی متوقف شده است.' };
@@ -2165,9 +2228,6 @@ export function proposeStrategicRequest(
     return { ok: false, errorFa: evalRes.errorFa || 'امکان ارسال این درخواست وجود ندارد.' };
   }
 
-  if (!actor.requestsSentToThisRound) actor.requestsSentToThisRound = [];
-  actor.requestsSentToThisRound.push(target.id);
-
   if (payload.leverage === 'COERCIVE_PRESSURE') {
     if (actor.treasuryB < 6) {
       return { ok: false, errorFa: 'اعزام آرایش فشار نظامی مرزی $6B هزینه لجستیکی دارد.' };
@@ -2176,13 +2236,18 @@ export function proposeStrategicRequest(
     room.market.globalTension = clamp(room.market.globalTension + 5, 0, 100);
   }
 
+  // Push AFTER coercive cost verification so failed attempts never burn the monthly quota!
+  if (!actor.requestsSentToThisRound) actor.requestsSentToThisRound = [];
+  actor.requestsSentToThisRound.push(target.id);
+
   const summaryFa = buildStrategicRequestSummaryFa(
     room,
     actor,
     target,
     payload.kind,
     payload.thirdCountry,
-    payload.chokepointId
+    payload.chokepointId,
+    payload.oilDirection
   );
 
   const req: StrategicRequest = {
@@ -2194,6 +2259,7 @@ export function proposeStrategicRequest(
     leverage: payload.leverage,
     thirdCountry: payload.thirdCountry,
     chokepointId: payload.chokepointId,
+    oilDirection: payload.oilDirection,
     offeredCashB,
     aiAcceptancePct: evalRes.acceptPct,
     summaryFa,
@@ -2287,6 +2353,7 @@ export function executeDiplomaticAction(
   opts?: { ultimatum?: UltimatumDemand; thirdCountry?: CountryId }
 ): { ok: boolean; errorFa?: string; messageFa?: string } {
   if (room.isPaused) return { ok: false, errorFa: 'بازی متوقف شده است.' };
+  if (room.phase !== 'PLANNING') return { ok: false, errorFa: 'اقدامات دیپلماتیک فقط در فاز برنامه‌ریزی مجاز است.' };
   const actor = room.countries[actorId];
   const target = room.countries[targetId];
   if (!actor || !target || actor.isEliminated || target.isEliminated || actorId === targetId) {
@@ -2337,6 +2404,9 @@ export function createCoalition(
   nameFa: string,
   doctrine: CoalitionDoctrine = 'DEFENSE_NATO'
 ): { ok: boolean; errorFa?: string; messageFa?: string } {
+  if (room.isPaused || room.phase !== 'PLANNING') {
+    return { ok: false, errorFa: 'تاسیس ائتلاف فقط در فاز برنامه‌ریزی فعال مجاز است.' };
+  }
   const leader = room.countries[leaderId];
   if (!leader || leader.isEliminated) return { ok: false, errorFa: 'کشور نامعتبر است.' };
   const cleanName = nameFa.trim().slice(0, 36);
@@ -2378,6 +2448,9 @@ export function inviteToCoalition(
   actorId: CountryId,
   targetId: CountryId
 ): { ok: boolean; errorFa?: string; messageFa?: string; coalitionName?: string } {
+  if (room.isPaused || room.phase !== 'PLANNING') {
+    return { ok: false, errorFa: 'دعوت به ائتلاف فقط در فاز برنامه‌ریزی فعال مجاز است.' };
+  }
   const actor = room.countries[actorId];
   const target = room.countries[targetId];
   if (!actor || !target || actor.isEliminated || target.isEliminated || actorId === targetId) {
@@ -2426,6 +2499,9 @@ export function joinCoalition(
   countryId: CountryId,
   coalitionId: string
 ): { ok: boolean; errorFa?: string; messageFa?: string } {
+  if (room.isPaused || room.phase !== 'PLANNING') {
+    return { ok: false, errorFa: 'عضویت در ائتلاف فقط در فاز برنامه‌ریزی فعال مجاز است.' };
+  }
   const c = room.countries[countryId];
   const coal = room.coalitions[coalitionId];
   if (!c || c.isEliminated || !coal) return { ok: false, errorFa: 'ائتلاف یافت نشد.' };
@@ -2479,6 +2555,9 @@ export function leaveCoalition(
   room: GameRoomState,
   countryId: CountryId
 ): { ok: boolean; errorFa?: string; messageFa?: string } {
+  if (room.isPaused || room.phase !== 'PLANNING') {
+    return { ok: false, errorFa: 'خروج از ائتلاف فقط در فاز برنامه‌ریزی فعال مجاز است.' };
+  }
   const c = room.countries[countryId];
   if (!c || !c.coalitionId) return { ok: false, errorFa: 'کشور شما عضو هیچ ائتلافی نیست.' };
   const coal = room.coalitions[c.coalitionId];
@@ -2899,11 +2978,12 @@ export function executeAcceptedTrade(room: GameRoomState, offer: TradeOffer): { 
     toC.nonAggressionPacts[fromC.id] = room.round + 3;
     adjustRelation(fromC, toC, 30);
 
-    // Cancel any pending military strikes between the two signatories this month!
+    // Cancel any pending military strikes between the two signatories this month & refund quotas!
     fromC.orders = fromC.orders.filter((o) => {
       if (o.targetCountry === toC.id && o.kind === 'MILITARY_OPERATION') {
         fromC.treasuryB += o.costB;
         fromC.oilReserve += o.fuelCost || 0;
+        fromC.militaryOrdersUsedThisRound = Math.max(0, fromC.militaryOrdersUsedThisRound - 1);
         return false;
       }
       return true;
@@ -2912,10 +2992,13 @@ export function executeAcceptedTrade(room: GameRoomState, offer: TradeOffer): { 
       if (o.targetCountry === fromC.id && o.kind === 'MILITARY_OPERATION') {
         toC.treasuryB += o.costB;
         toC.oilReserve += o.fuelCost || 0;
+        toC.militaryOrdersUsedThisRound = Math.max(0, toC.militaryOrdersUsedThisRound - 1);
         return false;
       }
       return true;
     });
+    recordDiplomaticMemory(room, fromC.id, toC.id, 'امضای پیمان صلح و آتش‌بس دوجانبه', 'COOPERATIVE');
+    recordDiplomaticMemory(room, toC.id, fromC.id, 'امضای پیمان صلح و آتش‌بس دوجانبه', 'COOPERATIVE');
 
     room.market.globalTension = clamp(room.market.globalTension - 8, 8, 100);
     addNews(room, {
@@ -3147,10 +3230,11 @@ export function prepareEndOfPlanning(room: GameRoomState): {
   next: 'RADAR_ALERT' | 'GM_REVIEW' | 'READY_TO_RESOLVE';
   alertedCountryIds: CountryId[];
 } {
+  const snap: Partial<Record<CountryId, { approval: number; dev: number }>> = {};
   for (const c of Object.values(room.countries)) {
-    (c as CountryState & { _approvalBeforeClash?: number; _devBeforeClash?: number })._approvalBeforeClash = c.approval;
-    (c as CountryState & { _devBeforeClash?: number })._devBeforeClash = c.devastation;
+    snap[c.id] = { approval: c.approval, dev: c.devastation };
   }
+  preClashStateMap.set(room.roomCode, snap);
 
   runLivingWorldAITurn(room, {
     onChokepointNews: (ctrl, cpNameFa, cpCoords, nextStatus, oilPrice) => {
@@ -3376,13 +3460,13 @@ export function resolveCurrentRound(room: GameRoomState): void {
   const prevDevs = {} as Record<CountryId, number>;
   const startIntegrity = {} as Record<CountryId, number>;
 
+  const preSnap = preClashStateMap.get(room.roomCode);
+  preClashStateMap.delete(room.roomCode);
+
   for (const c of Object.values(room.countries)) {
-    const ext = c as CountryState & { _approvalBeforeClash?: number; _devBeforeClash?: number };
-    prevApprovals[c.id] = ext._approvalBeforeClash ?? c.approval;
-    prevDevs[c.id] = ext._devBeforeClash ?? c.devastation;
+    prevApprovals[c.id] = preSnap?.[c.id]?.approval ?? c.approval;
+    prevDevs[c.id] = preSnap?.[c.id]?.dev ?? c.devastation;
     startIntegrity[c.id] = c.integrityPct;
-    delete ext._approvalBeforeClash;
-    delete ext._devBeforeClash;
     c.maritimeBlockaded = false;
     summaries[c.id] = {
       roundResolved: resolvedRoundNum,
@@ -4087,30 +4171,47 @@ export function resolveCurrentRound(room: GameRoomState): void {
       target.lastAttackedBy = actor.id;
       adjustRelation(actor, target, -25);
       attackedByMap[target.id] = [...(attackedByMap[target.id] || []), actor.id];
+      recordDiplomaticMemory(room, target.id, actor.id, `حمله نظامی ${actor.nameFa} به کشور ما`, 'HOSTILE');
     }
   }
 
   for (const defender of Object.values(room.countries)) {
-    if (!defender.isEliminated && defender.alertPosture === 'COUNTER_SALVO' && attackedByMap[defender.id]?.length) {
-      const attackerId = attackedByMap[defender.id]![0];
-      const attacker = room.countries[attackerId];
-      if (attacker && !attacker.isEliminated) {
-        executeRealisticMilitaryClash(
-          room,
+    const attackers = attackedByMap[defender.id];
+    if (!defender.isEliminated && defender.alertPosture === 'COUNTER_SALVO' && attackers?.length) {
+      // Pick strongest living attacker & verify defender actually has strike weapons + fuel!
+      const strongestAttacker = attackers
+        .map((aid) => room.countries[aid])
+        .filter((a): a is CountryState => Boolean(a && !a.isEliminated))
+        .sort((a, b) => computeCountryMilitary(b).attackScore - computeCountryMilitary(a).attackScore)[0];
+      if (strongestAttacker) {
+        const salvoEval = evaluateMilitaryOpDetails(
           defender,
-          attacker,
+          strongestAttacker,
           'MISSILE_DRONE_STRIKE',
-          'MILITARY_BASES',
-          seadPenalty,
-          startIntegrity,
-          prevDevs,
-          newVisuals,
-          newReplays,
-          roundBattles,
-          summaries,
-          worldHighlightsFa,
-          true
+          resolvedRoundNum,
+          room.minorNations,
+          room.countries,
+          room.coalitions
         );
+        if (salvoEval.canExecute && defender.oilReserve >= salvoEval.fuelCost) {
+          defender.oilReserve = Math.max(0, defender.oilReserve - salvoEval.fuelCost);
+          executeRealisticMilitaryClash(
+            room,
+            defender,
+            strongestAttacker,
+            'MISSILE_DRONE_STRIKE',
+            'MILITARY_BASES',
+            seadPenalty,
+            startIntegrity,
+            prevDevs,
+            newVisuals,
+            newReplays,
+            roundBattles,
+            summaries,
+            worldHighlightsFa,
+            true
+          );
+        }
       }
     }
   }
@@ -4396,6 +4497,7 @@ export function resolveCurrentRound(room: GameRoomState): void {
     c.policySwitchedThisRound = false;
     c.smartEconUsedThisRound = 0;
     c.requestsSentToThisRound = [];
+    c.chatRelDeltaByRound = {};
     c.isReady = false;
     c.incomingAlertActive = false;
     c.incomingThreatsSummaryFa = [];
@@ -4483,6 +4585,7 @@ export function resolveCurrentRound(room: GameRoomState): void {
       involvedCountries: involved,
     });
   });
+  emitProactiveAIDiplomaticCables(room);
   // Rotate Interactive Global Flashpoints (Idea #4 — spawns on Round 2, 5, 8, 11...)
   if (room.round % 3 === 2) {
     const tpl =
@@ -4525,8 +4628,8 @@ function executeRealisticMilitaryClash(
   isCounterSalvo: boolean
 ): void {
   if (target.isEliminated || actor.isEliminated) return;
-  const atkMil = computeCountryMilitary(actor);
-  const defMil = computeCountryMilitary(target);
+  const atkMil = computeCountryMilitary(actor, room.coalitions);
+  const defMil = computeCountryMilitary(target, room.coalitions);
   const maxRoundDev = Math.min(92, (startDevastation[target.id] ?? target.devastation) + 45);
   const minRoundIntegrity = Math.max(0, (startIntegrity[target.id] ?? target.integrityPct) - 24);
 
@@ -4702,7 +4805,15 @@ function executeRealisticMilitaryClash(
 
   // === 0. LIBERATION COUNTEROFFENSIVE ===
   if (opType === 'LIBERATION_COUNTEROFFENSIVE') {
-    const winPct = evaluateMilitaryOpDetails(actor, target, opType, room.round, room.minorNations, room.countries).winPct;
+    const winPct = evaluateMilitaryOpDetails(
+      actor,
+      target,
+      opType,
+      room.round,
+      room.minorNations,
+      room.countries,
+      room.coalitions
+    ).winPct;
     const succeeded = Math.random() * 100 < winPct;
     newVisuals.push({
       id: uid('vis-lib'),
@@ -4714,6 +4825,38 @@ function executeRealisticMilitaryClash(
       kind: 'INVASION',
       labelFa: succeeded ? '🛡️ آزادسازی مناطق اشغالی!' : '🛡️ نبرد سنگین آزادسازی',
       intercepted: !succeeded,
+    });
+
+    const libHl = succeeded
+      ? `🛡️ پیروزی در نبرد آزادسازی: ارتش ${actor.nameFa} نیروهای اشغالگر ${target.nameFa} را عقب راند!`
+      : `🛡️ نبرد سنگین آزادسازی میهن میان ${actor.nameFa} و نیروهای ${target.nameFa}`;
+    newReplays.push({
+      id: uid('rep-lib'),
+      round: room.round,
+      from: actor.coordinates,
+      to: target.coordinates,
+      attackerId: actor.id,
+      attackerNameFa: actor.nameFa,
+      defenderId: target.id,
+      targetNameFa: target.nameFa,
+      kind: 'GROUND',
+      succeeded,
+      intercepted: !succeeded,
+      headlineFa: libHl,
+      impactBadgeFa: succeeded ? '🏴 آزادسازی خطوط میهن!' : '🛡️ دفاع سخت اشغالگران',
+    });
+    roundBattles.push({
+      id: uid('bat-lib'),
+      round: room.round,
+      attacker: actor.id,
+      defender: target.id,
+      opTitleFa: `پاتک آزادسازی ${actor.nameFa}`,
+      succeeded,
+      interceptRatePct: succeeded ? 0 : 100,
+      summaryFa: libHl,
+      attackerLossesFa: succeeded ? 'خسارت سبک خط مقدم' : 'فرسایش زرهی',
+      defenderLossesFa: succeeded ? 'عقب‌نشینی و نابودی ۱× یگان زرهی' : 'ناچیز',
+      lootB: 0,
     });
 
     if (succeeded) {
@@ -4733,7 +4876,7 @@ function executeRealisticMilitaryClash(
         agencyFa: 'رویترز جنگ',
         category: 'WAR',
         breaking: true,
-        headlineFa: `🛡️ پیروزی در نبرد آزادسازی: ارتش ${actor.nameFa} نیروهای اشغالگر ${target.nameFa} را عقب راند!`,
+        headlineFa: libHl,
         bodyFa: detail,
         involvedCountries: [actor.id, target.id],
       });
@@ -4834,7 +4977,15 @@ function executeRealisticMilitaryClash(
   }
 
   room.market.globalTension = clamp(room.market.globalTension + 8, 0, 100);
-  const baseWinPct = evaluateMilitaryOpDetails(actor, target, opType, room.round, room.minorNations, room.countries).winPct;
+  const baseWinPct = evaluateMilitaryOpDetails(
+    actor,
+    target,
+    opType,
+    room.round,
+    room.minorNations,
+    room.countries,
+    room.coalitions
+  ).winPct;
   const winPct = Math.max(10, baseWinPct - secretAmbushBonus);
   const succeeded = Math.random() * 100 < winPct;
 
@@ -5219,7 +5370,9 @@ function executeRealisticMilitaryClash(
 // ============================================================================
 
 export function verifyCreatorKey(secretKey: string): boolean {
-  return (secretKey || '').trim().toLowerCase() === 'abtin';
+  const configured = (process.env.CREATOR_SECRET_KEY || '').trim();
+  if (!configured) return false;
+  return (secretKey || '').trim() === configured;
 }
 
 export function applyCreatorCheat(
@@ -5267,7 +5420,7 @@ export function applyCreatorCheat(
       c.cyberShield = 99;
       c.infrastructure.SCIENCE_ACADEMY = 12;
       updateRankingsAndDefcon(room);
-      return { ok: true, messageFa: `🌟 تمامی ۸ دکترین راهبردی ${c.nameFa} به سطح ۱۰ (MAX) رسید!` };
+      return { ok: true, messageFa: `🌟 تمامی ۱۰ دکترین راهبردی ${c.nameFa} به سطح ۱۰ (MAX) رسید!` };
 
     case 'HEAL_ALL':
       c.devastation = 0;
@@ -5298,7 +5451,7 @@ export function applyCreatorCheat(
           c.weapons[w.id] = (c.weapons[w.id] || 0) + 4;
         }
       } else {
-        c.weapons.f35 = (c.weapons.f35 || 0) + 4;
+        c.weapons.f35a = (c.weapons.f35a || 0) + 4;
         c.weapons.thaad = (c.weapons.thaad || 0) + 3;
         c.weapons.abrams_m1a2 = (c.weapons.abrams_m1a2 || 0) + 4;
       }
@@ -5347,6 +5500,15 @@ export function sanitizeRoomForPlayer(room: GameRoomState, viewerPlayerId: strin
   const myCountry = myCountryId ? room.countries[myCountryId] : null;
   const myCoalitionId = myCountry?.coalitionId || null;
 
+  const maskedPlayers = room.players.map((p, idx) => {
+    const clean = { ...p };
+    delete clean.sessionSecret;
+    if (p.id !== viewerPlayerId) {
+      clean.id = `masked-${idx}`;
+    }
+    return clean;
+  });
+
   const maskedCountries = {} as Record<CountryId, CountryState>;
   for (const [cid, c] of Object.entries(room.countries) as [CountryId, CountryState][]) {
     if (cid === myCountryId) {
@@ -5357,18 +5519,59 @@ export function sanitizeRoomForPlayer(room: GameRoomState, viewerPlayerId: strin
     const isAlly = Boolean(myCountry?.allies.includes(cid));
     const hasRecentIntel = Boolean(myCountry?.knownIntel[cid]);
 
-    maskedCountries[cid] = {
-      ...c,
-      treasuryB: isAlly || hasRecentIntel ? c.treasuryB : Math.round(c.treasuryB / 50) * 50,
-      warheads: isAlly || hasRecentIntel ? c.warheads : c.nuclearProgress >= 100 ? 1 : 0,
-      secretAllies: myCountryId && c.secretAllies?.includes(myCountryId) ? [myCountryId] : [],
-      secretMissions: [],
-      orders: [],
-      intelReports: [],
-      knownIntel: {},
-      lastRoundSummary: null,
-      incomingThreatsSummaryFa: [],
-    };
+    if (isAlly || hasRecentIntel) {
+      maskedCountries[cid] = {
+        ...c,
+        playerId: c.playerId ? 'human' : null,
+        secretAllies: myCountryId && c.secretAllies?.includes(myCountryId) ? [myCountryId] : [],
+        secretMissions: [],
+        orders: [],
+        intelReports: [],
+        knownIntel: {},
+        lastRoundSummary: null,
+        incomingThreatsSummaryFa: [],
+        diplomaticMemory: [],
+      };
+    } else {
+      const zeroUpgrades = {} as Record<UpgradeTrack, number>;
+      for (const k of Object.keys(c.upgrades) as UpgradeTrack[]) zeroUpgrades[k] = 0;
+      const zeroConsts = {} as Record<SpaceConstellationId, number>;
+      for (const k of Object.keys(c.constellations || {}) as SpaceConstellationId[]) zeroConsts[k] = 0;
+      const zeroInfra = {} as Record<InfrastructureType, number>;
+      for (const k of Object.keys(c.infrastructure) as InfrastructureType[]) zeroInfra[k] = 0;
+
+      maskedCountries[cid] = {
+        ...c,
+        playerId: c.playerId ? 'human' : null,
+        treasuryB: Math.round(c.treasuryB / 50) * 50,
+        warheads: c.nuclearProgress >= 100 ? 1 : 0,
+        weapons: {},
+        upgrades: zeroUpgrades,
+        constellations: zeroConsts,
+        orbitalSatellites: (c.orbitalSatellites || 0) > 0 ? 1 : 0,
+        infrastructure: zeroInfra,
+        damagedInfra: { ...zeroInfra },
+        oilReserve: 50,
+        gasReserve: 50,
+        foodReserve: 50,
+        waterReserve: 50,
+        uraniumReserve: 0,
+        nuclearProgress: c.warheads > 0 ? 100 : Math.floor(c.nuclearProgress / 50) * 50,
+        powerGrid: Math.round(c.powerGrid / 25) * 25,
+        radarIntegrity: Math.round(c.radarIntegrity / 25) * 25,
+        cyberShield: 50,
+        devastation: Math.round(c.devastation / 20) * 20,
+        approval: Math.round(c.approval / 25) * 25,
+        secretAllies: myCountryId && c.secretAllies?.includes(myCountryId) ? [myCountryId] : [],
+        secretMissions: [],
+        orders: [],
+        intelReports: [],
+        knownIntel: {},
+        lastRoundSummary: null,
+        incomingThreatsSummaryFa: [],
+        diplomaticMemory: [],
+      };
+    }
   }
 
   const visibleVisualEvents = room.visualEvents.filter((ev) => {
@@ -5402,6 +5605,7 @@ export function sanitizeRoomForPlayer(room: GameRoomState, viewerPlayerId: strin
 
   return {
     ...room,
+    players: maskedPlayers,
     countries: maskedCountries,
     visualEvents: visibleVisualEvents,
     lastRoundReplay: visibleReplayEvents,

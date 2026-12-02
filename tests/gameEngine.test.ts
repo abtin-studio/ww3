@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { io as ClientSocket } from 'socket.io-client';
 import { sound } from '../src/utils/sound';
 import {
+  applyDiplomaticOutcomeGuardrails,
+  emitProactiveAIDiplomaticCables,
+  generateHybridAIDiplomatReply,
+  normalizeFaText,
+} from '../server/aiDiplomatLLM';
+import {
   castAIVotesOnResolution,
   evaluateAITradeOffer,
   isVetoableResolution,
@@ -38,13 +44,17 @@ import {
   sanitizeRoomForPlayer,
   setCountryEconomicPolicy,
   updateRankingsAndDefcon,
+  verifyCreatorKey,
 } from '../server/gameEngine';
 import { createAppServer } from '../server/index';
 import {
+  computeCountryMilitary,
   computeEconomyProjection,
   evaluateMilitaryOpDetails,
   evaluateMinorOpDetails,
   getMaxSpotSalesPerRound,
+  getUpgradeNextCost,
+  MINOR_GOVERNANCE_SPECS,
   recomputeGlobalOilEquilibrium,
 } from '../shared/advisor';
 import { INFRASTRUCTURE_CATALOG, UPGRADE_TRACKS } from '../shared/realWorldData';
@@ -74,7 +84,8 @@ describe('WW3 Global Command v6.0 — 10 Doctrines, 4 Space Constellations, Smar
     expect(econ.infraUpkeepB).toBeGreaterThan(0);
     expect(econ.militaryUpkeepB).toBeGreaterThan(15);
 
-    // Spot sales capped dynamically per country sovereignty/infra level
+    // Spot sales capped dynamically per country sovereignty/infra level (during active PLANNING)
+    room.phase = 'PLANNING';
     room.countries.SA.oilReserve = 500;
     const cap = getMaxSpotSalesPerRound(room.countries.SA);
     for (let i = 0; i < cap; i++) {
@@ -298,16 +309,23 @@ describe('WW3 Global Command v6.0 — 10 Doctrines, 4 Space Constellations, Smar
     expect(room.activeFlashpoint).not.toBeNull();
     expect(instantRespondFlashpoint(room, 'IR', 'A').ok).toBe(true);
 
-    // Creator console sets all 10 doctrines to 10
-    expect(
-      applyCreatorCheat(room, {
-        secretKey: 'abtin',
-        targetCountry: 'IR',
-        action: 'SET_DOCTRINES_MAX',
-      }).ok
-    ).toBe(true);
-    expect(ir.upgrades.SPACE_ORBITAL).toBe(10);
-    expect(ir.upgrades.ECONOMIC_SOVEREIGNTY).toBe(10);
+    // Creator console sets all 10 doctrines to 10 (uses env CREATOR_SECRET_KEY)
+    const prevKey = process.env.CREATOR_SECRET_KEY;
+    process.env.CREATOR_SECRET_KEY = 'abtin';
+    try {
+      expect(
+        applyCreatorCheat(room, {
+          secretKey: 'abtin',
+          targetCountry: 'IR',
+          action: 'SET_DOCTRINES_MAX',
+        }).ok
+      ).toBe(true);
+      expect(ir.upgrades.SPACE_ORBITAL).toBe(10);
+      expect(ir.upgrades.ECONOMIC_SOVEREIGNTY).toBe(10);
+    } finally {
+      if (prevKey === undefined) delete process.env.CREATOR_SECRET_KEY;
+      else process.env.CREATOR_SECRET_KEY = prevKey;
+    }
 
     // Science Academy + weapon build/sell + emergency repair + coalition + AI chat
     const cn = room.countries.CN;
@@ -341,7 +359,7 @@ describe('WW3 Global Command v6.0 — 10 Doctrines, 4 Space Constellations, Smar
     let refreshedTab: ReturnType<typeof ClientSocket> | null = null;
 
     try {
-      const createRes = await new Promise<{ ok: boolean; roomCode?: string }>((resolve) =>
+      const createRes = await new Promise<{ ok: boolean; roomCode?: string; sessionSecret?: string }>((resolve) =>
         oldTab.emit(
           'lobby:create',
           {
@@ -358,7 +376,11 @@ describe('WW3 Global Command v6.0 — 10 Doctrines, 4 Space Constellations, Smar
 
       refreshedTab = ClientSocket(url, { transports: ['websocket'] });
       await new Promise<{ ok: boolean }>((r) =>
-        refreshedTab!.emit('lobby:join', { roomCode: code, playerId: 'host-u1', playerName: 'Abtin' }, r)
+        refreshedTab!.emit(
+          'lobby:join',
+          { roomCode: code, playerId: 'host-u1', playerName: 'Abtin', sessionSecret: createRes.sessionSecret },
+          r
+        )
       );
       oldTab.disconnect();
       await new Promise((r) => setTimeout(r, 120));
@@ -734,5 +756,297 @@ describe('Madar-e-Qodrat v7.0 — Oil Equilibrium, Chokepoint Locks, Skill Econo
     expect(report.count).toBe(23);
     expect(report.invalidIds).toEqual([]);
     expect(report.allValid).toBe(true);
+  });
+});
+
+describe('WW3 v7.2.0 Full Audit, Security & Hybrid AI Diplomat Suite', () => {
+  it('fixes OIL_PRODUCTION_PACT BOOST vs CUT, COERCIVE_PRESSURE $6B quota check, PEACE_TREATY refund & ADD_ELITE_ARMY f35a', () => {
+    const room = createNewRoomState('v72-a', 'Room A', 'h1', 'Host', DEFAULT_SETTINGS);
+    room.phase = 'PLANNING';
+    const sa = room.countries.SA;
+    const ru = room.countries.RU;
+    sa.playerId = 'h1';
+    ru.playerId = 'p2';
+    sa.relations.RU = 40;
+    ru.relations.SA = 40;
+    sa.treasuryB = 200;
+    const baseOil = room.market.oilPriceUsd;
+
+    const boostReq = proposeStrategicRequest(room, 'SA', {
+      targetCountry: 'RU',
+      kind: 'OIL_PRODUCTION_PACT',
+      leverage: 'DIPLOMATIC_INCENTIVE',
+      oilDirection: 'BOOST',
+    });
+    expect(boostReq.ok).toBe(true);
+    expect(boostReq.messageFa).toBeTruthy();
+    const pendingBoost = room.strategicRequests.find((r) => r.from === 'SA' && r.to === 'RU' && r.kind === 'OIL_PRODUCTION_PACT');
+    if (pendingBoost && pendingBoost.status === 'PENDING') {
+      respondStrategicRequest(room, 'RU', pendingBoost.id, true);
+    }
+    expect(room.market.oilPriceUsd).toBeLessThan(baseOil);
+
+    const cutOilBase = room.market.oilPriceUsd;
+    const us = room.countries.US;
+    us.relations.SA = 40;
+    sa.relations.US = 40;
+    const cutReq = proposeStrategicRequest(room, 'US', {
+      targetCountry: 'SA',
+      kind: 'OIL_PRODUCTION_PACT',
+      leverage: 'DIPLOMATIC_INCENTIVE',
+      oilDirection: 'CUT',
+    });
+    expect(cutReq.ok).toBe(true);
+    const pendingCut = room.strategicRequests.find((r) => r.from === 'US' && r.to === 'SA' && r.kind === 'OIL_PRODUCTION_PACT');
+    if (pendingCut && pendingCut.status === 'PENDING') {
+      respondStrategicRequest(room, 'SA', pendingCut.id, true);
+    }
+    expect(room.market.oilPriceUsd).toBeGreaterThan(cutOilBase);
+
+    // COERCIVE_PRESSURE with < $6B must NOT burn requestsSentToThisRound
+    us.treasuryB = 4;
+    const poorCoerce = proposeStrategicRequest(room, 'US', {
+      targetCountry: 'EG',
+      kind: 'IMPOSE_SANCTION',
+      leverage: 'COERCIVE_PRESSURE',
+      thirdCountry: 'IR',
+    });
+    expect(poorCoerce.ok).toBe(false);
+    expect(us.requestsSentToThisRound || []).not.toContain('EG');
+
+    // PEACE_TREATY refunds militaryOrdersUsedThisRound when cancelling queued strikes
+    us.treasuryB = 500;
+    us.oilReserve = 200;
+    expect(
+      queuePlayerOrder(room, 'US', {
+        kind: 'MILITARY_OPERATION',
+        targetCountry: 'IR',
+        militaryType: 'AIR_SORTIE',
+      }).ok
+    ).toBe(true);
+    expect(us.militaryOrdersUsedThisRound).toBe(1);
+    const peaceOffer = {
+      id: 'peace-test-1',
+      round: room.round,
+      from: 'US' as const,
+      to: 'IR' as const,
+      offerType: 'PEACE_TREATY' as const,
+      amount: 1,
+      priceB: 0,
+      direction: 'PACT' as const,
+      noteFa: 'پیمان صلح تست',
+      status: 'PENDING' as const,
+    };
+    room.trades.push(peaceOffer);
+    expect(executeAcceptedTrade(room, peaceOffer).ok).toBe(true);
+    expect(us.militaryOrdersUsedThisRound).toBe(0);
+
+    // ADD_ELITE_ARMY uses f35a cleanly (both US ownWeapons and non-origin fallback)
+    const prevKey = process.env.CREATOR_SECRET_KEY;
+    process.env.CREATOR_SECRET_KEY = 'secret-v72';
+    try {
+      const f35Before = us.weapons.f35a || 0;
+      expect(
+        applyCreatorCheat(room, {
+          secretKey: 'secret-v72',
+          targetCountry: 'US',
+          action: 'ADD_ELITE_ARMY',
+        }).ok
+      ).toBe(true);
+      expect(us.weapons.f35a).toBe(f35Before + 4);
+
+      const brF35Before = room.countries.BR.weapons.f35a || 0;
+      expect(
+        applyCreatorCheat(room, {
+          secretKey: 'secret-v72',
+          targetCountry: 'BR',
+          action: 'ADD_ELITE_ARMY',
+        }).ok
+      ).toBe(true);
+      expect(room.countries.BR.weapons.f35a).toBe(brF35Before + 4);
+      expect((room.countries.BR.weapons as Record<string, unknown>).f35).toBeUndefined();
+    } finally {
+      if (prevKey === undefined) delete process.env.CREATOR_SECRET_KEY;
+      else process.env.CREATOR_SECRET_KEY = prevKey;
+    }
+  });
+
+  it('enforces PLANNING && !isPaused guards, DEFENSE_NATO / TECH_SECURITY coalitions, MINOR_GOVERNANCE_SPECS & liberation/counter-salvo logs', () => {
+    const room = createNewRoomState('v72-b', 'Room B', 'h1', 'Host', DEFAULT_SETTINGS);
+    room.phase = 'PLANNING';
+    room.isPaused = true;
+    const cn = room.countries.CN;
+    cn.treasuryB = 500;
+
+    expect(instantProduceWeapon(room, 'CN', 'j20', 1).ok).toBe(false);
+    expect(createCoalition(room, 'CN', 'تست توقف').ok).toBe(false);
+    expect(executeSmartEconomicAction(room, 'CN', 'TRADE_CORRIDOR').ok).toBe(false);
+
+    room.isPaused = false;
+    const br = room.countries.BR;
+    br.treasuryB = 500;
+    expect(createCoalition(room, 'BR', 'سپر جنوب', 'DEFENSE_NATO').ok).toBe(true);
+    const baseMil = computeCountryMilitary(br);
+    const coalitionMil = computeCountryMilitary(br, room.coalitions);
+    expect(coalitionMil.defenseScore).toBeGreaterThan(baseMil.defenseScore);
+    expect(coalitionMil.interceptRate).toBeGreaterThan(baseMil.interceptRate);
+
+    expect(leaveCoalition(room, 'BR').ok).toBe(true);
+    expect(createCoalition(room, 'CN', 'پیمان فناوری', 'TECH_SECURITY').ok).toBe(true);
+    const costBase = getUpgradeNextCost(cn, 'AEROSPACE', 'HARD');
+    const costDiscount = getUpgradeNextCost(cn, 'AEROSPACE', 'HARD', room.coalitions);
+    expect(costDiscount).toBeLessThan(costBase);
+
+    // MINOR_GOVERNANCE_SPECS maxLevel=2
+    const mnId = Object.keys(room.minorNations)[0];
+    room.minorNations[mnId].conqueredBy = 'CN';
+    room.minorNations[mnId].developmentLevel = 0;
+    expect(executeMinorGovernanceAction(room, 'CN', mnId, 'DEVELOP_TERRITORY').ok).toBe(true);
+    expect(executeMinorGovernanceAction(room, 'CN', mnId, 'DEVELOP_TERRITORY').ok).toBe(true);
+    expect(room.minorNations[mnId].developmentLevel).toBe(MINOR_GOVERNANCE_SPECS.DEVELOP_TERRITORY.maxLevel);
+    expect(executeMinorGovernanceAction(room, 'CN', mnId, 'DEVELOP_TERRITORY').ok).toBe(false);
+
+    // LIBERATION_COUNTEROFFENSIVE updates replay/battles & COUNTER_SALVO skips unarmed defenders
+    const ir = room.countries.IR;
+    const il = room.countries.IL;
+    ir.treasuryB = 300;
+    ir.oilReserve = 200;
+    ir.occupierId = 'IL';
+    ir.integrityPct = 55;
+    expect(
+      queuePlayerOrder(room, 'IR', {
+        kind: 'MILITARY_OPERATION',
+        targetCountry: 'IL',
+        militaryType: 'LIBERATION_COUNTEROFFENSIVE',
+      }).ok
+    ).toBe(true);
+    il.treasuryB = 0;
+    for (const k of Object.keys(il.weapons)) il.weapons[k] = 0;
+    resolveCurrentRound(room);
+    expect(room.lastRoundReplay.some((r) => r.kind === 'GROUND' && r.attackerId === 'IR' && r.defenderId === 'IL')).toBe(true);
+    expect(room.battles.some((b) => b.attacker === 'IR' && b.defender === 'IL')).toBe(true);
+  });
+
+  it('hardens sessionSecret authentication, FOW enemy weapon/upgrade masking, and CREATOR_SECRET_KEY env requirement', async () => {
+    const prevKey = process.env.CREATOR_SECRET_KEY;
+    delete process.env.CREATOR_SECRET_KEY;
+    try {
+      expect(verifyCreatorKey('abtin')).toBe(false);
+    } finally {
+      if (prevKey !== undefined) process.env.CREATOR_SECRET_KEY = prevKey;
+    }
+
+    const room = createNewRoomState('v72-sec', 'Sec Room', 'p-a', 'PlayerA', DEFAULT_SETTINGS);
+    room.players.push({
+      id: 'p-b',
+      name: 'PlayerB',
+      countryId: 'US',
+      isHost: false,
+      isGM: false,
+      connected: true,
+      sessionSecret: 'secret-bbb',
+    });
+    room.players[0].countryId = 'IR';
+    room.players[0].sessionSecret = 'secret-aaa';
+    room.phase = 'PLANNING';
+    const masked = sanitizeRoomForPlayer(room, 'p-a');
+    expect(masked.players.every((p) => p.sessionSecret === undefined)).toBe(true);
+    expect(masked.players.find((p) => p.countryId === 'IR')?.id).toBe('p-a');
+    expect(masked.players.find((p) => p.countryId === 'US')?.id).not.toBe('p-b');
+    expect(Object.keys(masked.countries.US.weapons).length).toBe(0);
+
+    const { httpServer, stopTicker } = createAppServer();
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = httpServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 3997;
+    const url = `http://127.0.0.1:${port}`;
+    const c1 = ClientSocket(url, { transports: ['websocket'] });
+    const c2 = ClientSocket(url, { transports: ['websocket'] });
+
+    try {
+      const cRes = await new Promise<{ ok: boolean; roomCode?: string; sessionSecret?: string }>((resolve) =>
+        c1.emit('lobby:create', { playerId: 'real-host', playerName: 'Host', settings: DEFAULT_SETTINGS }, resolve)
+      );
+      expect(cRes.ok).toBe(true);
+      expect(cRes.sessionSecret).toBeTruthy();
+
+      const spoofRes = await new Promise<{ ok: boolean; errorFa?: string }>((resolve) =>
+        c2.emit(
+          'lobby:join',
+          { roomCode: cRes.roomCode!, playerId: 'real-host', playerName: 'Spoofer', sessionSecret: 'wrong-secret' },
+          resolve
+        )
+      );
+      expect(spoofRes.ok).toBe(false);
+    } finally {
+      c1.disconnect();
+      c2.disconnect();
+      stopTicker();
+      httpServer.close();
+    }
+  });
+
+  it('normalizes Persian text, enforces +/-8 AI chat cap without leaking dynamic keys, blocks bad AI pacts & emits proactive cables', async () => {
+    expect(normalizeFaText('سلام، پیشنهاد\u200cهایی برای كاهش يورو داریم')).toBe(
+      'سلام پیشنهاد هایی برای کاهش یورو داریم'
+    );
+
+    const room = createNewRoomState('v72-ai', 'AI Room', 'h1', 'Host', DEFAULT_SETTINGS);
+    room.phase = 'PLANNING';
+    const ir = room.countries.IR;
+    const cn = room.countries.CN;
+    ir.relations.CN = 20;
+    cn.relations.IR = 20;
+
+    // 10 positive messages must cap at +8 total monthly relation delta and store in chatRelDeltaByRound
+    for (let i = 0; i < 10; i++) {
+      processInteractiveAIChat(room, cn, ir, 'سلام پیشنهاد صلح و دوستی داریم');
+    }
+    expect(cn.relations.IR).toBeLessThanOrEqual(28);
+    expect(cn.chatRelDeltaByRound?.IR).toBe(8);
+    expect(Object.keys(cn).some((k) => k.startsWith('_chatRelRound_'))).toBe(false);
+
+    // Invalid UN_VETO_PLEDGE from non-P5 or low-relation sender must NOT grant unVetoPledgesTo
+    const de = room.countries.DE;
+    de.relations.IR = 10;
+    ir.relations.DE = 10;
+    applyDiplomaticOutcomeGuardrails(room, de, ir, {
+      replyText: 'پشتیبانی می‌کنیم',
+      relationDelta: 2,
+      intent: 'UN_VETO_PLEDGE',
+    });
+    expect(de.unVetoPledgesTo?.IR).toBeUndefined();
+
+    // Invalid TRADE_OFFER when AI has insufficient oil reserve must NOT generate trade
+    cn.oilReserve = 10;
+    const guardTrade = applyDiplomaticOutcomeGuardrails(room, cn, ir, {
+      replyText: 'پیشنهاد تجارت',
+      relationDelta: 1,
+      intent: 'TRADE_OFFER',
+      tradeProposal: {
+        offerType: 'OIL',
+        direction: 'SELL',
+        amount: 50,
+        priceB: 25,
+      },
+    });
+    expect(guardTrade.generatedTrade).toBeUndefined();
+
+    // Offline LLM fallback responds cleanly even without API key
+    const oldApiKey = process.env.AI_LLM_API_KEY;
+    delete process.env.AI_LLM_API_KEY;
+    try {
+      const hybridRes = await generateHybridAIDiplomatReply(room, cn, ir, 'h1', 'سلام درباره نفت و اتحاد صحبت کنیم');
+      expect(hybridRes.replyText).toContain('چین');
+    } finally {
+      if (oldApiKey !== undefined) process.env.AI_LLM_API_KEY = oldApiKey;
+    }
+
+    // Proactive AI cable triggers when human blockades Hormuz
+    ir.playerId = 'h1';
+    room.chokepoints.HORMUZ.status = 'BLOCKADED';
+    const msgBefore = room.messages.length;
+    emitProactiveAIDiplomaticCables(room);
+    expect(room.messages.length).toBeGreaterThan(msgBefore);
   });
 });

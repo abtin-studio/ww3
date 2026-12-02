@@ -8,7 +8,7 @@
    - **Human GM (Control Room):** Dedicated God-View dashboard for the narrator to inspect hidden reserves/ops, publish custom breaking news, trigger crises, whisper intel, modify country stats, and control round flow while math stays automated.
 4. **3-Phase Simultaneous Rounds:**
    - **Phase 1 (Planning & Diplomacy):** Simultaneous orders, construction, arms procurement, flights, cyber viruses, espionage, and live private/global/UN diplomacy. Advances immediately when all human players mark Ready (or optional timer expires).
-   - **Phase 2 (30s Radar Intercept Alert):** Triggered automatically if incoming air/missile strikes are detected by an intact radar network (unless blinded by cyber Jamming!). Target nations get 30 seconds of live alarm to scramble fighters, boost air defense, or launch immediate retaliation.
+   - **Phase 2 (18s Radar Intercept Alert):** Triggered automatically if incoming air/missile strikes are detected by an intact radar network (unless blinded by cyber Jamming!). Target nations get 18 seconds of live alarm to scramble fighters, boost air defense, or launch immediate retaliation.
    - **Phase 3 (Resolution & World News Broadcast):** Animated map trajectories, private intelligence reports, global news ticker & headlines, UN Security Council resolutions, and DEFCON shifts.
 
 ## 2. Tech Stack & Deployment Architecture

@@ -179,6 +179,8 @@ export const App: React.FC = () => {
 
   const socketRef = useRef<Socket | null>(null);
   const [socketConnected, setSocketConnected] = useState(true);
+  const [wakingServer, setWakingServer] = useState(false);
+  const [aiTypingCountries, setAiTypingCountries] = useState<CountryId[]>([]);
   const [room, setRoom] = useState<GameRoomState | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorFa, setErrorFa] = useState<string | null>(null);
@@ -346,11 +348,23 @@ export const App: React.FC = () => {
       }
     });
 
+    socket.on('ai:typing', (ev: { countryId: CountryId; isTyping: boolean }) => {
+      if (!ev?.countryId) return;
+      setAiTypingCountries((prev) =>
+        ev.isTyping
+          ? prev.includes(ev.countryId)
+            ? prev
+            : [...prev, ev.countryId]
+          : prev.filter((id) => id !== ev.countryId)
+      );
+    });
+
     socket.on('connect', () => {
       setSocketConnected(true);
       try {
         const savedRoom = urlRoom || localStorage.getItem('ww3_saved_room');
         const savedName = localStorage.getItem('ww3_player_name');
+        const savedSecret = localStorage.getItem('ww3_session_secret') || undefined;
         if (savedRoom && savedName) {
           socket.emit(
             'lobby:join',
@@ -358,10 +372,23 @@ export const App: React.FC = () => {
               roomCode: savedRoom,
               playerId,
               playerName: savedName,
+              sessionSecret: savedSecret,
             },
-            (res?: { ok: boolean }) => {
-              if (res && !res.ok) {
+            (res?: { ok: boolean; sessionSecret?: string }) => {
+              if (res?.ok && res.sessionSecret) {
+                try {
+                  localStorage.setItem('ww3_session_secret', res.sessionSecret);
+                } catch {
+                  // ignore
+                }
+              } else if (res && !res.ok) {
                 localStorage.removeItem('ww3_saved_room');
+                localStorage.removeItem('ww3_session_secret');
+                setToast({
+                  text: 'نشست قبلی روی سرور منقضی یا ریست شده است؛ در صورت داشتن فایل .ww3save.json از صفحه اول بازیابی کنید.',
+                  tone: 'warn',
+                });
+                setTimeout(() => setToast(null), 6000);
               }
             }
           );
@@ -379,6 +406,15 @@ export const App: React.FC = () => {
       socket.disconnect();
     };
   }, [playerId, urlRoom]);
+
+  useEffect(() => {
+    if (socketConnected) {
+      setWakingServer(false);
+      return;
+    }
+    const timer = setTimeout(() => setWakingServer(true), 2500);
+    return () => clearTimeout(timer);
+  }, [socketConnected]);
 
   const mePlayer = room?.players.find((p) => p.id === playerId) || null;
   const myCountryId = mePlayer?.countryId || null;
@@ -468,8 +504,15 @@ export const App: React.FC = () => {
           enableAINations: true,
         },
       },
-      (res: { ok: boolean; roomCode?: string; errorFa?: string }) => {
+      (res: { ok: boolean; roomCode?: string; sessionSecret?: string; errorFa?: string }) => {
         setBusy(false);
+        if (res.ok && res.sessionSecret) {
+          try {
+            localStorage.setItem('ww3_session_secret', res.sessionSecret);
+          } catch {
+            // ignore
+          }
+        }
         if (!res.ok) setErrorFa(res.errorFa || 'خطا در ساخت لابی');
       }
     );
@@ -479,8 +522,10 @@ export const App: React.FC = () => {
     if (!socketRef.current) return;
     setBusy(true);
     setErrorFa(null);
+    let savedSecret: string | undefined;
     try {
       localStorage.setItem('ww3_player_name', opts.playerName);
+      savedSecret = localStorage.getItem('ww3_session_secret') || undefined;
     } catch {
       // ignore
     }
@@ -490,9 +535,17 @@ export const App: React.FC = () => {
         playerId,
         playerName: opts.playerName,
         roomCode: opts.roomCode,
+        sessionSecret: savedSecret,
       },
-      (res: { ok: boolean; errorFa?: string }) => {
+      (res: { ok: boolean; sessionSecret?: string; errorFa?: string }) => {
         setBusy(false);
+        if (res.ok && res.sessionSecret) {
+          try {
+            localStorage.setItem('ww3_session_secret', res.sessionSecret);
+          } catch {
+            // ignore
+          }
+        }
         if (!res.ok) setErrorFa(res.errorFa || 'کد لابی یافت نشد.');
       }
     );
@@ -519,8 +572,15 @@ export const App: React.FC = () => {
         saveCode: opts.saveCode,
         rawRoomJson: opts.rawRoomJson,
       },
-      (res: { ok: boolean; roomCode?: string; errorFa?: string }) => {
+      (res: { ok: boolean; roomCode?: string; sessionSecret?: string; errorFa?: string }) => {
         setBusy(false);
+        if (res.ok && res.sessionSecret) {
+          try {
+            localStorage.setItem('ww3_session_secret', res.sessionSecret);
+          } catch {
+            // ignore
+          }
+        }
         if (!res.ok) setErrorFa(res.errorFa || 'خطا در بازیابی فایل ذخیره');
       }
     );
@@ -529,6 +589,7 @@ export const App: React.FC = () => {
   const handleLeaveRoom = () => {
     try {
       localStorage.removeItem('ww3_saved_room');
+      localStorage.removeItem('ww3_session_secret');
     } catch {
       // ignore
     }
@@ -794,7 +855,9 @@ export const App: React.FC = () => {
       {!socketConnected && (
         <div className="bg-amber-500 text-slate-950 text-xs font-black py-1.5 px-4 text-center flex items-center justify-center gap-2 z-50">
           <WifiOff className="w-4 h-4 animate-bounce" />
-          در حال اتصال مجدد خودکار به سرور اتاق جنگ...
+          {wakingServer
+            ? 'سرور Render در حال بیدار شدن یا اتصال مجدد است (~۳۰ ثانیه شکیبا باشید)...'
+            : 'در حال اتصال مجدد خودکار به سرور اتاق جنگ...'}
         </div>
       )}
 
@@ -861,7 +924,7 @@ export const App: React.FC = () => {
           <div className="w-full max-w-xl glass-panel rounded-3xl p-5 sm:p-6 space-y-4 animate-panel-in">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h2 className="text-base sm:text-lg font-black text-emerald-300">
-                ⚡ راهنمای فرماندهی کل مدار قدرت ۷.۱.۱
+                ⚡ راهنمای فرماندهی کل مدار قدرت ۷.۲.۰
               </h2>
               <button
                 type="button"
@@ -876,7 +939,7 @@ export const App: React.FC = () => {
                 <strong className="text-emerald-400">۱. اقتصاد واقعی و لیدربورد متوازن:</strong> خرید بیش‌ازحد سلاح بدون پشتوانه صنعتی خزانه را با هزینه نگهداری خالی می‌کند! برای صدرنشینی، باید <strong>تولید ناخالص (GDP)، علم، منظومه‌های فضایی، رفاه مردم، متحدان و ماموریت‌ها</strong> را متوازن پیش ببرید.
               </div>
               <div className="p-3 rounded-xl bg-[#060c18] border border-slate-800">
-                <strong className="text-sky-300">۲. ۴ منظومه فضایی و ماموریت‌های پویا:</strong> در تب <strong>«فضا»</strong> منظومه‌های جاسوسی اپتیکال، ناوبری GPS (-۳۰٪ مصرف سوخت!)، سپر فروسرخ SBIRS و اینترنت فضایی را تا سطح ۳ ارتقا دهید و در تب <strong>«ماموریت‌ها»</strong> جوایز مستمر بگیرید.
+                <strong className="text-sky-300">۲. ۴ منظومه فضایی و ماموریت‌های پویا:</strong> در تب <strong>«فضا»</strong> منظومه‌های جاسوسی اپتیکال، ناوبری GPS (-۴۵٪ مصرف سوخت!)، سپر فروسرخ SBIRS و اینترنت فضایی را تا سطح ۳ ارتقا دهید و در تب <strong>«ماموریت‌ها»</strong> جوایز مستمر بگیرید.
               </div>
               <div className="p-3 rounded-xl bg-[#060c18] border border-slate-800">
                 <strong className="text-amber-300">۳. درخواست‌های راهبردی و پرچم دروغین:</strong> روی هر کشوری در نقشه کلیک کنید تا از آن بخواهید <strong>تنگه‌ای را ببندد/باز کند، به کشور سوم حمله نظامی یا سایبری بزند، یا تحریم وضع کند</strong>؛ یا با <strong>عملیات پرچم دروغین</strong> دو متحد را به جان هم بیندازید!
@@ -1220,7 +1283,7 @@ export const App: React.FC = () => {
                   className="w-full px-3 py-2 rounded-xl hover:bg-slate-800/80 text-emerald-300 font-bold flex items-center gap-2 text-right"
                 >
                   <HelpCircle className="w-4 h-4" />
-                  <span>راهنمای سریع نسخه ۷.۱.۱</span>
+                  <span>راهنمای سریع نسخه ۷.۲.۰</span>
                 </button>
 
                 <div className="border-t border-slate-800 my-1" />
@@ -1581,8 +1644,15 @@ export const App: React.FC = () => {
                 unreadChatCount={unreadChatCount}
                 unreadUnCount={unreadUnCount}
                 unreadPactsCount={unreadPactsCount}
+                aiTypingCountries={aiTypingCountries}
                 onSendChat={(channel, text, toCountry) =>
-                  socketRef.current?.emit('game:send_chat', { channel, text, toCountry })
+                  socketRef.current?.emit(
+                    'game:send_chat',
+                    { channel, text, toCountry },
+                    (res?: { ok: boolean; errorFa?: string }) => {
+                      if (res && !res.ok && res.errorFa) showToast(res.errorFa, 'warn');
+                    }
+                  )
                 }
                 onRespondTrade={(offerId, accept) =>
                   socketRef.current?.emit(
@@ -1657,6 +1727,7 @@ export const App: React.FC = () => {
 
       {drawerTarget && (
         <TargetCountryDrawer
+          key={drawerTarget.countryId}
           room={room}
           myCountryId={myCountryId}
           targetId={drawerTarget.countryId}
@@ -1688,6 +1759,7 @@ export const App: React.FC = () => {
 
       {minorDrawerId && (
         <MinorNationDrawer
+          key={minorDrawerId}
           room={room}
           myCountryId={myCountryId}
           minorId={minorDrawerId}

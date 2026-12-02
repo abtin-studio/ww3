@@ -1,5 +1,6 @@
 import compression from 'compression';
 import cors from 'cors';
+import crypto from 'node:crypto';
 import express from 'express';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
@@ -8,9 +9,9 @@ import { Server, Socket } from 'socket.io';
 import {
   evaluateAITradeOffer,
   isVetoableResolution,
-  processInteractiveAIChat,
   seedInitialAIStancesOnResolution,
 } from './aiNations.js';
+import { generateHybridAIDiplomatReply } from './aiDiplomatLLM.js';
 import {
   addIntel,
   addNews,
@@ -43,6 +44,7 @@ import {
   prepareResumedRoom,
   proposeStrategicRequest,
   queuePlayerOrder,
+  recordDiplomaticMemory,
   rerollCountryMission,
   resetRoomForRematch,
   resolveCurrentRound,
@@ -95,6 +97,10 @@ function makeRoomCode(): string {
   return out;
 }
 
+function makeSessionSecret(): string {
+  return crypto.randomBytes(24).toString('hex');
+}
+
 function uid(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
 }
@@ -117,6 +123,46 @@ export function createAppServer() {
   });
 
   const socketSession = new Map<string, { roomCode: string; playerId: string }>();
+  const pendingBroadcasts = new Set<string>();
+  const creatorFailTracker = new Map<string, { count: number; resetAt: number }>();
+
+  function isCreatorRateLimited(socket: Socket): boolean {
+    const key = socket.handshake.address || socket.id;
+    const now = Date.now();
+    const rec = creatorFailTracker.get(key);
+    if (!rec || now > rec.resetAt) return false;
+    return rec.count >= 5;
+  }
+
+  function recordCreatorFailure(socket: Socket): void {
+    const key = socket.handshake.address || socket.id;
+    const now = Date.now();
+    const rec = creatorFailTracker.get(key);
+    if (!rec || now > rec.resetAt) {
+      creatorFailTracker.set(key, { count: 1, resetAt: now + 60_000 });
+    } else {
+      rec.count += 1;
+    }
+  }
+
+  function emitAiTypingToCountry(
+    room: GameRoomState,
+    targetCountryId: CountryId,
+    fromCountryId: CountryId,
+    isTyping: boolean
+  ): void {
+    const socketsInRoom = io.sockets.adapter.rooms.get(room.roomCode);
+    if (!socketsInRoom) return;
+    for (const sockId of socketsInRoom) {
+      const sess = socketSession.get(sockId);
+      const sock = io.sockets.sockets.get(sockId);
+      if (!sock || !sess) continue;
+      const p = room.players.find((x) => x.id === sess.playerId);
+      if (p?.countryId === targetCountryId) {
+        sock.emit('ai:typing', { fromCountry: fromCountryId, toCountry: targetCountryId, isTyping });
+      }
+    }
+  }
 
   function hasActiveSocketForPlayer(roomCode: string, playerId: string): boolean {
     for (const sess of socketSession.values()) {
@@ -168,7 +214,7 @@ export function createAppServer() {
     }
   }
 
-  function broadcastRoom(room: GameRoomState): void {
+  function flushBroadcastRoom(room: GameRoomState): void {
     store.scheduleSave();
     // Detect real-time mission completions for human players
     for (const c of Object.values(room.countries)) {
@@ -220,6 +266,16 @@ export function createAppServer() {
         sock.emit('room:state', sanitizeRoomForPlayer(room, sess?.playerId || null));
       }
     }
+  }
+
+  function broadcastRoom(room: GameRoomState): void {
+    if (pendingBroadcasts.has(room.roomCode)) return;
+    pendingBroadcasts.add(room.roomCode);
+    queueMicrotask(() => {
+      pendingBroadcasts.delete(room.roomCode);
+      const latest = store.get(room.roomCode);
+      if (latest) flushBroadcastRoom(latest);
+    });
   }
 
   function emitTargetedSound(room: GameRoomState, alertedCountryIds: CountryId[]): void {
@@ -276,7 +332,7 @@ export function createAppServer() {
   }
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, version: '7.1.1', build: '7.1.1-straits', uptime: process.uptime(), activeRooms: Array.from(store.values()).length });
+    res.json({ ok: true, version: '7.2.0', build: '7.2.0', uptime: process.uptime(), activeRooms: Array.from(store.values()).length });
   });
 
   io.on('connection', (socket: Socket) => {
@@ -289,7 +345,7 @@ export function createAppServer() {
           roomName?: string;
           settings?: Partial<GameSettings>;
         },
-        cb?: (res: { ok: boolean; roomCode?: string; errorFa?: string }) => void
+        cb?: (res: { ok: boolean; roomCode?: string; sessionSecret?: string; errorFa?: string }) => void
       ) => {
         // Leave any previous room on this socket first!
         const prev = socketSession.get(socket.id);
@@ -330,12 +386,16 @@ export function createAppServer() {
           playerName,
           settings
         );
+        const sessionSecret = makeSessionSecret();
+        if (room.players[0]) {
+          room.players[0].sessionSecret = sessionSecret;
+        }
 
         store.set(code, room);
         socket.join(code);
         socketSession.set(socket.id, { roomCode: code, playerId });
         socket.emit('room:state', sanitizeRoomForPlayer(room, playerId));
-        cb?.({ ok: true, roomCode: code });
+        cb?.({ ok: true, roomCode: code, sessionSecret });
       }
     );
 
@@ -348,7 +408,7 @@ export function createAppServer() {
           saveCode?: string;
           rawRoomJson?: string;
         },
-        cb?: (res: { ok: boolean; roomCode?: string; errorFa?: string }) => void
+        cb?: (res: { ok: boolean; roomCode?: string; sessionSecret?: string; errorFa?: string }) => void
       ) => {
         const prev = socketSession.get(socket.id);
         if (prev) {
@@ -387,19 +447,23 @@ export function createAppServer() {
         while (store.get(code)) code = makeRoomCode();
 
         const resumed = prepareResumedRoom(savedRoom, playerId, playerName, code);
+        const sessionSecret = makeSessionSecret();
+        if (resumed.players[0]) {
+          resumed.players[0].sessionSecret = sessionSecret;
+        }
         store.set(code, resumed);
         socket.join(code);
         socketSession.set(socket.id, { roomCode: code, playerId });
         socket.emit('room:state', sanitizeRoomForPlayer(resumed, playerId));
-        cb?.({ ok: true, roomCode: code });
+        cb?.({ ok: true, roomCode: code, sessionSecret });
       }
     );
 
     socket.on(
       'lobby:join',
       (
-        payload: { roomCode: string; playerId: string; playerName: string },
-        cb?: (res: { ok: boolean; roomCode?: string; errorFa?: string }) => void
+        payload: { roomCode: string; playerId: string; playerName: string; sessionSecret?: string },
+        cb?: (res: { ok: boolean; roomCode?: string; sessionSecret?: string; errorFa?: string }) => void
       ) => {
         const code = (payload.roomCode || '').trim().toUpperCase();
         const room = store.get(code);
@@ -418,13 +482,16 @@ export function createAppServer() {
         const playerId = payload.playerId || uid('plr');
 
         let existing = room.players.find((p) => p.id === playerId);
+        let assignedSecret: string;
         if (!existing) {
           if (room.settings.gameMode === 'SINGLE' && room.players.length >= 1) {
             cb?.({ ok: false, errorFa: 'این لابی در حالت تک‌نفره ساخته شده است.' });
             return;
           }
+          assignedSecret = makeSessionSecret();
           existing = {
             id: playerId,
+            sessionSecret: assignedSecret,
             name: playerName,
             isHost: false,
             isGM: false,
@@ -434,6 +501,12 @@ export function createAppServer() {
           };
           room.players.push(existing);
         } else {
+          if (existing.sessionSecret && payload.sessionSecret !== existing.sessionSecret) {
+            cb?.({ ok: false, errorFa: 'توکن نشست نامعتبر است! امکان ورود با شناسه بازیکن دیگر وجود ندارد.' });
+            return;
+          }
+          assignedSecret = existing.sessionSecret || makeSessionSecret();
+          existing.sessionSecret = assignedSecret;
           existing.name = playerName;
           existing.connected = true;
           if (existing.countryId && room.countries[existing.countryId]) {
@@ -445,7 +518,7 @@ export function createAppServer() {
         socket.join(code);
         socketSession.set(socket.id, { roomCode: code, playerId });
         broadcastRoom(room);
-        cb?.({ ok: true, roomCode: code });
+        cb?.({ ok: true, roomCode: code, sessionSecret: assignedSecret });
       }
     );
 
@@ -653,7 +726,14 @@ export function createAppServer() {
       ) => {
         const ctx = getActiveContext(socket.id);
         if (!ctx) return;
-        const { room } = ctx;
+        const { room, player } = ctx;
+        if (room.settings.gameMode === 'MULTI' && room.phase !== 'FINISHED' && !player.isHost && !player.isGM) {
+          cb?.({
+            ok: false,
+            errorFa: 'در بازی چندنفره دانلود فایل ذخیره کامل نقشه فقط توسط میزبان یا راوی مجاز است.',
+          });
+          return;
+        }
         const saveCode = store.savePermanentSnapshot(room);
         room.lastSavedCode = saveCode;
         broadcastRoom(room);
@@ -782,6 +862,7 @@ export function createAppServer() {
           offeredCashB?: number;
           thirdCountry?: CountryId;
           chokepointId?: ChokepointId;
+          oilDirection?: 'CUT' | 'BOOST';
         },
         cb?: (res: { ok: boolean; status?: string; messageFa?: string; errorFa?: string }) => void
       ) => {
@@ -922,6 +1003,7 @@ export function createAppServer() {
     socket.on('game:toggle_autosell', () => {
       const ctx = getActiveContext(socket.id);
       if (!ctx?.player.countryId) return;
+      if (ctx.room.isPaused || ctx.room.phase !== 'PLANNING') return;
       const c = ctx.room.countries[ctx.player.countryId];
       if (c && !c.isEliminated) {
         c.autoSellSurplus = !c.autoSellSurplus;
@@ -1176,74 +1258,94 @@ export function createAppServer() {
           effectiveChannel === 'DIRECT' &&
           payload.toCountry &&
           senderCountryObj &&
+          !senderCountryObj.isEliminated &&
+          room.phase === 'PLANNING' &&
+          !room.isPaused &&
           room.countries[payload.toCountry] &&
           room.countries[payload.toCountry].playerId === null &&
           !room.countries[payload.toCountry].isEliminated
         ) {
           const targetId = payload.toCountry;
           const senderId = senderCountryObj.id;
-          setTimeout(() => {
-            const latestRoom = store.get(room.roomCode);
-            if (!latestRoom) return;
-            const targetAI = latestRoom.countries[targetId];
-            const latestSender = latestRoom.countries[senderId];
-            if (!targetAI || !latestSender || targetAI.isEliminated || targetAI.playerId !== null) return;
+          const reqPlayerId = player.id;
+          emitAiTypingToCountry(room, senderId, targetId, true);
 
-            const outcome = processInteractiveAIChat(latestRoom, targetAI, latestSender, cleanText);
-            latestRoom.messages.push({
-              id: uid('ai-reply'),
-              timestamp: Date.now(),
-              channel: 'DIRECT',
-              fromCountry: targetAI.id,
-              fromName: `${targetAI.nameFa} (وزارت خارجه)`,
-              toCountry: latestSender.id,
-              text: outcome.replyText,
-            });
-            if (latestRoom.messages.length > 150) latestRoom.messages.shift();
+          void (async () => {
+            try {
+              await new Promise((r) => setTimeout(r, 380));
+              const latestRoom = store.get(room.roomCode);
+              if (!latestRoom) return;
+              const targetAI = latestRoom.countries[targetId];
+              const latestSender = latestRoom.countries[senderId];
+              if (!targetAI || !latestSender || targetAI.isEliminated || targetAI.playerId !== null) return;
 
-            emitNotifyToCountry(latestRoom, latestSender.id, {
-              kind: 'CHAT_DIRECT',
-              fromCountry: targetAI.id,
-              titleFa: `🏛️ پاسخ فوری وزارت خارجه ${targetAI.nameFa}`,
-              bodyFa: outcome.replyText,
-            });
-
-            if (outcome.generatedTrade) {
-              const generatedOffer: TradeOffer = {
-                id: uid('trd-ai'),
-                round: latestRoom.round,
-                from: targetAI.id,
-                to: latestSender.id,
-                offerType: outcome.generatedTrade.offerType,
-                amount: outcome.generatedTrade.amount,
-                weaponId: outcome.generatedTrade.weaponId,
-                priceB: outcome.generatedTrade.priceB,
-                direction: outcome.generatedTrade.direction,
-                noteFa: outcome.generatedTrade.noteFa,
-                status: 'PENDING',
-              };
-              latestRoom.trades.unshift(generatedOffer);
-              if (latestRoom.trades.length > 50) latestRoom.trades.length = 50;
-              emitNotifyToCountry(latestRoom, latestSender.id, {
-                kind: 'TRADE_OFFER',
+              const outcome = await generateHybridAIDiplomatReply(
+                latestRoom,
+                targetAI,
+                latestSender,
+                reqPlayerId,
+                cleanText
+              );
+              latestRoom.messages.push({
+                id: uid('ai-reply'),
+                timestamp: Date.now(),
+                channel: 'DIRECT',
                 fromCountry: targetAI.id,
-                titleFa: `📜 پیش‌نویس قرارداد جدید از ${targetAI.nameFa}!`,
-                bodyFa: outcome.generatedTrade.noteFa,
+                fromName: `${targetAI.nameFa} (وزارت خارجه)`,
+                toCountry: latestSender.id,
+                text: outcome.replyText,
               });
-            }
+              if (latestRoom.messages.length > 150) latestRoom.messages.shift();
 
-            if (outcome.generatedInviteCoalitionId) {
-              const coal = latestRoom.coalitions[outcome.generatedInviteCoalitionId];
               emitNotifyToCountry(latestRoom, latestSender.id, {
-                kind: 'COALITION_INVITE',
+                kind: 'CHAT_DIRECT',
                 fromCountry: targetAI.id,
-                titleFa: `🏛️ دعوت به ائتلاف «${coal?.nameFa || 'ائتلاف منطقه‌ای'}»`,
-                bodyFa: `${targetAI.nameFa} رسماً شما را به ائتلاف دعوت کرد — از بخش ائتلاف‌ها بپیوندید.`,
+                titleFa: `🏛️ پاسخ فوری وزارت خارجه ${targetAI.nameFa}`,
+                bodyFa: outcome.replyText,
               });
-            }
 
-            broadcastRoom(latestRoom);
-          }, 520);
+              if (latestRoom.phase === 'PLANNING' && !latestRoom.isPaused) {
+                if (outcome.generatedTrade) {
+                  const generatedOffer: TradeOffer = {
+                    id: uid('trd-ai'),
+                    round: latestRoom.round,
+                    from: targetAI.id,
+                    to: latestSender.id,
+                    offerType: outcome.generatedTrade.offerType,
+                    amount: outcome.generatedTrade.amount,
+                    weaponId: outcome.generatedTrade.weaponId,
+                    priceB: outcome.generatedTrade.priceB,
+                    direction: outcome.generatedTrade.direction,
+                    noteFa: outcome.generatedTrade.noteFa,
+                    status: 'PENDING',
+                  };
+                  latestRoom.trades.unshift(generatedOffer);
+                  if (latestRoom.trades.length > 50) latestRoom.trades.length = 50;
+                  emitNotifyToCountry(latestRoom, latestSender.id, {
+                    kind: 'TRADE_OFFER',
+                    fromCountry: targetAI.id,
+                    titleFa: `📜 پیش‌نویس قرارداد جدید از ${targetAI.nameFa}!`,
+                    bodyFa: outcome.generatedTrade.noteFa,
+                  });
+                }
+
+                if (outcome.generatedInviteCoalitionId) {
+                  const coal = latestRoom.coalitions[outcome.generatedInviteCoalitionId];
+                  emitNotifyToCountry(latestRoom, latestSender.id, {
+                    kind: 'COALITION_INVITE',
+                    fromCountry: targetAI.id,
+                    titleFa: `🏛️ دعوت به ائتلاف «${coal?.nameFa || 'ائتلاف منطقه‌ای'}»`,
+                    bodyFa: `${targetAI.nameFa} رسماً شما را به ائتلاف دعوت کرد — از بخش ائتلاف‌ها بپیوندید.`,
+                  });
+                }
+              }
+
+              broadcastRoom(latestRoom);
+            } finally {
+              const latestRoom = store.get(room.roomCode);
+              if (latestRoom) emitAiTypingToCountry(latestRoom, senderId, targetId, false);
+            }
+          })();
         }
       }
     );
@@ -1263,13 +1365,23 @@ export function createAppServer() {
         cb?: (res: { ok: boolean; status?: string; messageFa?: string }) => void
       ) => {
         const ctx = getActiveContext(socket.id);
-        if (!ctx?.player.countryId || ctx.player.countryId === payload.to) return;
-        const { room, player } = ctx;
+        const myCid = ctx?.player.countryId;
+        if (!ctx || !myCid || myCid === payload.to) return;
+        const { room } = ctx;
+        if (room.isPaused || room.phase !== 'PLANNING') {
+          cb?.({ ok: false, messageFa: 'ارسال قرارداد فقط در فاز برنامه‌ریزی فعال مجاز است.' });
+          return;
+        }
+        const senderCountry = room.countries[myCid];
+        if (!senderCountry || senderCountry.isEliminated) {
+          cb?.({ ok: false, messageFa: 'کشور شما سقوط کرده است.' });
+          return;
+        }
 
         const offer: TradeOffer = {
           id: uid('trd'),
           round: room.round,
-          from: player.countryId!,
+          from: myCid,
           to: payload.to,
           offerType: payload.offerType,
           amount: Math.max(1, Math.round(payload.amount || 1)),
@@ -1312,11 +1424,11 @@ export function createAppServer() {
 
         room.trades.unshift(offer);
         if (room.trades.length > 50) room.trades.length = 50;
-        const fromCountry = room.countries[player.countryId!];
+        const fromCountry = room.countries[myCid];
         emitNotifyToCountry(room, payload.to, {
           kind: 'TRADE_OFFER',
-          fromCountry: player.countryId!,
-          titleFa: `🤝 پیشنهاد جدید از ${fromCountry?.nameFa || player.countryId}`,
+          fromCountry: myCid,
+          titleFa: `🤝 پیشنهاد جدید از ${fromCountry?.nameFa || myCid}`,
           bodyFa: offer.noteFa || `پیشنهاد ${offer.offerType} ($${offer.priceB}B) — در پنل دیپلماسی بررسی کنید.`,
         });
         broadcastRoom(room);
@@ -1335,15 +1447,22 @@ export function createAppServer() {
         cb?: (res: { ok: boolean; errorFa?: string }) => void
       ) => {
         const ctx = getActiveContext(socket.id);
-        if (!ctx?.player.countryId) return;
-        const { room, player } = ctx;
+        const myCid = ctx?.player.countryId;
+        if (!ctx || !myCid) return;
+        const { room } = ctx;
+        if (room.isPaused || room.phase !== 'PLANNING') {
+          cb?.({ ok: false, errorFa: 'پاسخ به قراردادها فقط در فاز برنامه‌ریزی فعال مجاز است.' });
+          return;
+        }
+        const myCountry = room.countries[myCid];
+        if (!myCountry || myCountry.isEliminated) return;
 
         const offer = room.trades.find((t) => t.id === payload.offerId && t.status === 'PENDING');
-        if (!offer || offer.to !== player.countryId) return;
+        if (!offer || offer.to !== myCid) return;
 
         if (!payload.accept) {
           offer.status = 'REJECTED';
-          offer.responseReasonFa = `توسط ${room.countries[player.countryId].nameFa} رد شد.`;
+          offer.responseReasonFa = `توسط ${room.countries[myCid].nameFa} رد شد.`;
           broadcastRoom(room);
           cb?.({ ok: true });
           return;
@@ -1366,6 +1485,7 @@ export function createAppServer() {
       const ctx = getActiveContext(socket.id);
       if (!ctx?.player.countryId || ctx.player.countryId === targetId) return;
       const { room, player } = ctx;
+      if (room.isPaused || room.phase !== 'PLANNING') return;
 
       const actor = room.countries[player.countryId!];
       const target = room.countries[targetId];
@@ -1377,6 +1497,7 @@ export function createAppServer() {
         target.sanctionedBy.push(actor.id);
         actor.allies = actor.allies.filter((id) => id !== target.id);
         target.allies = target.allies.filter((id) => id !== actor.id);
+        recordDiplomaticMemory(room, target.id, actor.id, `اعمال تحریم اقتصادی توسط ${actor.nameFa}`, 'HOSTILE');
         addNews(room, {
           agencyFa: 'رویترز اقتصادی',
           category: 'ECONOMY',
@@ -1400,10 +1521,14 @@ export function createAppServer() {
         const ctx = getActiveContext(socket.id);
         if (!ctx?.player.countryId) return;
         const { room, player } = ctx;
+        if (room.isPaused || room.phase !== 'PLANNING') {
+          cb?.({ ok: false, errorFa: 'طرح قطعنامه فقط در فاز برنامه‌ریزی فعال مجاز است.' });
+          return;
+        }
 
         const proposer = room.countries[player.countryId!];
         const target = room.countries[payload.target];
-        if (!proposer || !target || proposer.isEliminated) return;
+        if (!proposer || !target || proposer.isEliminated || target.isEliminated) return;
 
         if (room.resolutions.filter((r) => r.status === 'ACTIVE').length >= 3) {
           cb?.({ ok: false, errorFa: 'حداکثر ۳ جلسه/قطعنامه همزمان در هر ماه قابل طرح است.' });
@@ -1449,6 +1574,7 @@ export function createAppServer() {
         const ctx = getActiveContext(socket.id);
         if (!ctx?.player.countryId) return;
         const { room, player } = ctx;
+        if (room.isPaused || room.phase !== 'PLANNING') return;
 
         const c = room.countries[player.countryId!];
         const res = room.resolutions.find((r) => r.id === payload.resolutionId && r.status === 'ACTIVE');
@@ -1500,7 +1626,12 @@ export function createAppServer() {
       ) => {
         const ctx = getActiveContext(socket.id);
         if (!ctx) return;
+        if (isCreatorRateLimited(socket)) {
+          cb?.({ ok: false, errorFa: 'تعداد تلاش ناموفق بیش از حد مجاز است؛ لطفاً ۱ دقیقه صبر کنید.' });
+          return;
+        }
         if (!verifyCreatorKey(secretKey)) {
+          recordCreatorFailure(socket);
           cb?.({ ok: false, errorFa: 'کد دسترسی سازنده نامعتبر است.' });
           return;
         }
@@ -1516,11 +1647,16 @@ export function createAppServer() {
       ) => {
         const ctx = getActiveContext(socket.id);
         if (!ctx) return;
+        if (isCreatorRateLimited(socket)) {
+          cb?.({ ok: false, errorFa: 'تعداد تلاش ناموفق بیش از حد مجاز است؛ لطفاً ۱ دقیقه صبر کنید.' });
+          return;
+        }
         const res = applyCreatorCheat(ctx.room, payload);
         if (res.ok) {
           broadcastRoom(ctx.room);
           cb?.({ ok: true, messageFa: res.messageFa, fullRoom: ctx.room });
         } else {
+          recordCreatorFailure(socket);
           cb?.({ ok: false, errorFa: res.errorFa });
         }
       }
@@ -1711,6 +1847,6 @@ if (isDirectRun) {
   const PORT = Number(process.env.PORT) || 3001;
   const { httpServer } = createAppServer();
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`🛰️ مدار قدرت ۷.۱.۱ (Strategic Global Command) online on http://localhost:${PORT}`);
+    console.log(`🛰️ مدار قدرت ۷.۲.۰ (Strategic Global Command) online on http://localhost:${PORT}`);
   });
 }

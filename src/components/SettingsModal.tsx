@@ -208,7 +208,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {room && (
             <div className="text-[10px] font-mono text-slate-400 pt-1 flex flex-wrap gap-3">
               <span>Room: {room.roomCode}</span>
-              <span>Version: v7.1.1 • Schema: v{room.schemaVersion}</span>
+              <span>Version: v7.2.0 • Schema: v{room.schemaVersion}</span>
               <span>Phase: {room.phase} (R{room.round})</span>
               <span>UN: {room.resolutions.filter((r) => r.status === 'ACTIVE').length}/{room.resolutions.length}</span>
               <span>News: {room.news.length}</span>
